@@ -1,3 +1,4 @@
+import type { Assignment } from './components/Submissions';
 export type DemoCourse = { id: string; name: string; url: string; path: string };
 
 export type DemoFile = {
@@ -107,3 +108,29 @@ export const DEMO_AGENT_OUTPUT = {
   downloadedFiles: 0,
   warnings: [],
 };
+
+const day = 86_400_000;
+const demoNow = Date.now();
+const assignment = (id: string, courseId: string, courseName: string, title: string, status: Assignment['status'], dueOffsetDays: number, extra: Partial<Assignment> = {}): Assignment => {
+  const dueAt = Math.round((demoNow + dueOffsetDays * day) / 60_000) * 60_000;
+  return {
+    id, courseId, courseName, section: 'Content', title, url: '', status,
+    canSubmit: status === 'open' || status === 'overdue' || status === 'draft', newAttempt: false,
+    due: new Date(dueAt).toLocaleString('en-US'), dueAt, points: '10', grade: null, attemptAt: null,
+    submittedFiles: [], assignmentFiles: [], instructions: '', ...extra,
+  };
+};
+
+/** Offline demo assignments for the Submissions screens. */
+export const DEMO_ASSIGNMENTS: Assignment[] = [
+  assignment('_a1', '_c1', 'ENG 180 - Academic Writing and Research Communication', 'Synthesis essay: final draft', 'open', 1.2, { section: 'Content / Unit 4', points: '20', instructions: 'Submit the complete synthesis essay in MLA format. Use at least three of the provided sources and include a works-cited page.', assignmentFiles: ['Synthesis prompt.pdf', 'Source pack.docx'] }),
+  assignment('_a2', '_c2', 'STAT 305 - Data Analysis with Regression Models', 'Problem set 7: residual analysis', 'open', 2.6, { section: 'Content / Homework', instructions: 'Complete questions 3, 7 and 12 from chapter 9. Show every step of the residual diagnostics.' }),
+  assignment('_a3', '_c3', 'PHYS 130 - Physics of Materials and Everyday Systems', 'Lab report: thermal expansion', 'draft', 4.1, { section: 'Content / Labs', points: '25', instructions: 'Upload the report with data tables and the uncertainty analysis.' }),
+  assignment('_a4', '_c4', 'COMP 312 - Distributed Systems and Cloud Computing', 'Design document: consensus service', 'open', 6.4, { section: 'Content / Project', points: '30', instructions: 'Describe the replication protocol, failure handling and test plan.' }),
+  assignment('_a5', '_c2', 'STAT 305 - Data Analysis with Regression Models', 'Problem set 6: multiple regression', 'overdue', -2.2, { section: 'Content / Homework' }),
+  assignment('_a6', '_c1', 'ENG 180 - Academic Writing and Research Communication', 'Rhetorical analysis outline', 'submitted', -1.1, { attemptAt: '12/2/26 9:34 AM', submittedFiles: ['Rhetorical analysis outline.docx'], instructions: 'Outline the claim, evidence and reasoning of the assigned speech.' }),
+  assignment('_a7', '_c3', 'PHYS 130 - Physics of Materials and Everyday Systems', 'Problem set: waves and sound', 'graded', -6, { grade: '9', attemptAt: '11/27/26 10:12 PM', submittedFiles: ['Waves problem set.pdf'], instructions: 'Answer all free-response questions.' }),
+  assignment('_a8', '_c4', 'COMP 312 - Distributed Systems and Cloud Computing', 'Lab 3: message queues', 'graded', -11, { grade: '28', points: '30', attemptAt: '11/22/26 6:40 PM', submittedFiles: ['lab3.zip'], newAttempt: true, canSubmit: true }),
+  assignment('_a9', '_c1', 'ENG 180 - Academic Writing and Research Communication', 'Argument essay', 'graded', -18, { grade: '18', points: '20', attemptAt: '11/15/26 8:02 PM', submittedFiles: ['Argument essay.docx'] }),
+  assignment('_a10', '_c2', 'STAT 305 - Data Analysis with Regression Models', 'Problem set 5: inference for slope', 'graded', -9, { grade: '10', attemptAt: '11/24/26 7:55 AM', submittedFiles: ['PS5.pdf'] }),
+];

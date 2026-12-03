@@ -1,7 +1,8 @@
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon, AppIcon } from "./components/Icons";
-import { Action, Surface, Scene, WorkspaceNavigation, WorkspaceHeading, WorkspaceFooter } from "./components/Workspace";
+import { Action, Surface, Scene, WorkspaceNavigation, WorkspaceHeading, WorkspaceFooter, ProgressBar, CountSummary } from "./components/Workspace";
 import { DotWave, DotWaveSetting, readDotWaveMode, saveDotWaveMode } from "./components/DotWave";
+import { SubmissionsView, useSubmissions, useSubmissionsDemo } from "./components/Submissions";
 import type { DotWaveMode } from "./components/waveEngine";
 import { toGuiErrorMessage } from '../../errorMessage';
 import {
@@ -19,7 +20,7 @@ type TransferSnapshot = {
 };
 type SortKey = 'default' | 'name' | 'type' | 'size' | 'course';
 type DownloadStage = 'ready' | 'courses' | 'files' | 'download' | 'summary';
-type View = 'download' | 'automation' | 'agent' | 'settings';
+type View = 'download' | 'submissions' | 'automation' | 'agent' | 'settings';
 type SettingsSection = 'credentials' | 'courses' | 'diagnostics' | 'updates';
 type AutomationTab = 'downloads' | 'settings';
 type AutomationGnumberStatus = 'pending' | 'logging-in' | 'discovering' | 'downloading' | 'done' | 'failed' | 'cancelled';
@@ -281,6 +282,8 @@ function harnessSkillPath(info: Record<string, unknown> | null): string {
 
 export function App() {
   const [dotMode, setDotMode] = useState<DotWaveMode>(readDotWaveMode);
+  const submissions = useSubmissions();
+  useSubmissionsDemo(submissions, DEMO_MODE ? DEMO_SCREEN : null);
   const [stage, setStage] = useState<DownloadStage>('ready');
   const [activeView, setActiveView] = useState<View>('download');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('credentials');
@@ -371,7 +374,7 @@ export function App() {
   useEffect(() => {
     if (DEMO_MODE) {
       const demoDownloadDir = 'C:\\Users\\demo\\Downloads\\Blackbox';
-      setVersion('2.0.1');
+      setVersion('2.1.0');
       setConfig(previous => ({ ...previous, username: 'g12345678', password: 'blackboard-demo-password', downloadDir: demoDownloadDir, headless: true, autoCheckUpdates: true }));
       setSavedPassword('blackboard-demo-password');
       setPasswordStored(true);
@@ -406,6 +409,7 @@ export function App() {
         setActiveView('settings'); setSettingsSection('courses');
       } else if (DEMO_SCREEN === 'automation') setActiveView('automation');
       else if (DEMO_SCREEN === 'agent') setActiveView('agent');
+      else if (DEMO_SCREEN?.startsWith('submissions')) setActiveView('submissions');
       else if (DEMO_SCREEN === 'updates') { setActiveView('settings'); setSettingsSection('updates'); }
       else if (DEMO_SCREEN === 'credentials') { setActiveView('settings'); setSettingsSection('credentials'); }
       return;
@@ -1105,7 +1109,7 @@ export function App() {
 
       <main className="stage">
         <WorkspaceHeading active={activeView} credentials={hasCredentials} version={version} demo={DEMO_MODE} />
-        <Scene identity={activeView === 'download' ? `download:${stage}:${isPreparingDownload}` : activeView === 'settings' ? `settings:${settingsSection}` : activeView === 'automation' ? `automation:${automationTab}` : activeView} >
+        <Scene identity={activeView === 'download' ? `download:${stage}:${isPreparingDownload}` : activeView === 'submissions' ? `submissions:${submissions.phase}` : activeView === 'settings' ? `settings:${settingsSection}` : activeView === 'automation' ? `automation:${automationTab}` : activeView} >
         {confirmClear && (
           <div className="modal-overlay" role="dialog" aria-modal="true" data-testid="clear-downloads-modal" onClick={() => setConfirmClear(false)}>
             <Surface className="modal-card panel" onClick={event => event.stopPropagation()}>
@@ -1161,6 +1165,8 @@ export function App() {
 
           {settingsSection === 'updates' && <Surface className="panel settings-panel" data-testid="updates-panel"><div className="surface-intro"><div><h2>Application updates</h2><p>Keep the desktop app current without interrupting a download.</p></div><span className="state-badge state-neutral">v{version || '...'}</span></div><div className="update-summary"><div><span>Status</span><strong>{String(updateState.status || 'idle')}</strong></div>{updateState.version != null && <div><span>Available</span><strong>{String(updateState.version)}</strong></div>}</div>{updateState.message != null && <p className="inline-message">{String(updateState.message)}</p>}{updateState.status === 'downloading' && <ProgressBar label="Downloading update" value={Number(updateState.percent || 0)} detail={`${Number(updateState.percent || 0).toFixed(0)}%`} />}<label className="toggle-row"><input type="checkbox" checked={config.autoCheckUpdates} onChange={event => setConfig(previous => ({ ...previous, autoCheckUpdates: event.target.checked }))} /><span><strong>Check automatically</strong><small>Look for updates when the app starts.</small></span></label><div className="btn-row"><Action className="btn-primary" disabled={updateState.status === 'checking' || updateState.status === 'downloading'} onClick={checkUpdates}><Icon name="refresh" size={17} /> Check now</Action><Action className="btn-secondary" onClick={() => saveSettings(false)}><Icon name="check" size={17} /> Save preferences</Action>{updateState.status === 'available' && <Action className="btn-secondary" onClick={downloadAppUpdate}><Icon name="download" size={17} /> Download update</Action>}{updateState.status === 'ready' && <Action className="btn-secondary" onClick={installAppUpdate}><Icon name="updates" size={17} /> Restart and install</Action>}</div></Surface>}
         </section>}
+
+{activeView === 'submissions' && <SubmissionsView state={submissions} hasCredentials={hasCredentials} filteredCourses={config.blockedCourses.length} onOpenCredentials={() => { setActiveView('settings'); setSettingsSection('credentials'); }} />}
 
 {activeView === 'agent' && <section className="view" data-testid="agent-panel"><Surface className="panel agent-panel"><div className="surface-intro"><div><h2>Read-only course context</h2><p>Export instructions, assignments, announcements, and attachments for coding agents. The export never submits work or changes Blackboard.</p></div><span className={`state-badge ${agentInfo?.configured ? 'state-good' : 'state-warn'}`}>{agentInfo?.configured ? 'Configured' : 'Setup needed'}</span></div><div className="agent-summary"><div><span>Workflow</span><strong>{agentInfo?.busy ? 'Busy' : 'Idle'}</strong></div><div><span>Export folder</span><strong className="mono">{String(agentInfo?.downloadDir || paths.downloads || config.downloadDir)}</strong></div></div><div className="agent-actions"><Action className="btn-primary" onClick={syncAgent} disabled={Boolean(agentInfo?.busy) || !agentInfo?.configured}><Icon name="cloud-download" size={17} /> Build export</Action><Action className="btn-secondary" onClick={loadAgentStatus}><Icon name="refresh" size={17} /> Refresh status</Action></div><div className="integration-row"><div><strong>Harness skill</strong><p>Install the managed skill in <code>~/.agents/skills</code>. Compatible harnesses will discover it automatically.</p>{skillPath && <span className="mono">{skillPath}</span>}</div><div className="integration-actions"><span className={`state-badge ${harnessInstalled ? 'state-good' : 'state-neutral'}`}>{harnessInstalled ? 'Installed' : 'Not installed'}</span>{harnessInstalled ? <Action className="btn-danger" onClick={removeHarness}><Icon name="x" size={16} /> Remove from harnesses</Action> : <Action className="btn-secondary" onClick={installHarness}><Icon name="check" size={16} /> Install for harnesses</Action>}</div></div>{agentOutput && <div className="code-block"><pre>{JSON.stringify(agentOutput, null, 2)}</pre></div>}</Surface></section>}
 
@@ -1523,10 +1529,6 @@ function BrowserModeSlider({ headless, onChange }: { headless: boolean; onChange
   </div>;
 }
 
-function ProgressBar({ label, value, detail, subdetail, indeterminate = false, dataTestId }: { label: string; value: number; detail?: string; subdetail?: string; indeterminate?: boolean; dataTestId?: string }) {
-  const percent = clampPercent(value);
-  return <div className="progress-block" data-testid={dataTestId}><div className="progress-caption"><strong>{label}</strong><span className="mono">{detail || `${percent.toFixed(0)}%`}</span></div><div className={`progress-track ${indeterminate ? 'is-indeterminate' : ''}`} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} {...(!indeterminate ? { 'aria-valuenow': percent } : {})}><span className="progress-fill" style={indeterminate ? undefined : { transform: `scaleX(${percent / 100})` }} /></div>{subdetail && <div className="progress-subdetail">{subdetail}</div>}</div>;
-}
 
 /**
  * Demo "already saved" state: the first files look saved in the folder
@@ -1553,7 +1555,6 @@ function fileKind(file: DiscoveredFile): string {
   return extension && extension.length <= 5 ? extension.toUpperCase() : 'FILE';
 }
 
-function CountSummary({ items }: { items: string[] }) { return <div className="count-summary">{items.map(item => <span key={item}>{item}</span>)}</div>; }
 function Stepper({ current }: { current: number }) {
   return <ol className="stepper" aria-label="Download progress">{WIZARD_STEPS.map((label, index) => { const state = index < current ? 'done' : index === current ? 'active' : 'todo'; return <li key={label} className={`step step-${state}`} aria-current={state === 'active' ? 'step' : undefined}><span className="step-dot">{index < current ? <Icon name="check" size={14} /> : index + 1}</span><span className="step-label">{label}</span>{index < WIZARD_STEPS.length - 1 && <span className="step-line" />}</li>; })}</ol>;
 }

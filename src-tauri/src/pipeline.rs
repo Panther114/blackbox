@@ -92,6 +92,15 @@ impl Pipeline {
         Self { emit, paths, base_url: base_url.to_string(), browser_login, session: tokio::sync::Mutex::new(None), cancel: Mutex::new(CancellationToken::new()), busy: Mutex::new(None) }
     }
 
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Sign in without taking the workflow lock (submissions keep their own session).
+    pub async fn sign_in(&self, credentials: &Credentials) -> Result<(BbClient, String), String> {
+        self.open(credentials).await
+    }
+
     pub fn busy(&self) -> Option<&'static str> {
         *self.busy.lock().unwrap()
     }

@@ -3,7 +3,7 @@ import { Icon, AppIcon } from './Icons';
 import { WindowControls } from './WindowControls';
 import { isTauri } from '../bridge';
 
-export type WorkspaceView = 'download' | 'automation' | 'agent' | 'settings';
+export type WorkspaceView = 'download' | 'submissions' | 'automation' | 'agent' | 'settings';
 
 const allDestinations = [
   {
@@ -11,6 +11,12 @@ const allDestinations = [
     label: 'Downloads',
     hint: 'Courses, files and saving',
     icon: 'download' as const,
+  },
+  {
+    id: 'submissions' as const,
+    label: 'Submissions',
+    hint: 'Assignments, deadlines and hand-ins',
+    icon: 'submit' as const,
   },
   {
     id: 'automation' as const,
@@ -51,7 +57,7 @@ export function WorkspaceNavigation({
         <strong>Blackbox</strong>
         <span>blackboardchina downloader</span>
       </div>
-      <nav className="workspace-nav" aria-label="Primary">
+      <nav className="workspace-nav" aria-label="Primary" style={{ '--nav-count': destinations.length } as React.CSSProperties}>
         <span
           className="nav-indicator"
           aria-hidden="true"
@@ -168,3 +174,12 @@ export function Action({
 }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type={type} className={`action ${className}`} {...props} />;
 }
+
+const clampPercent = (value: number): number => Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+
+export function ProgressBar({ label, value, detail, subdetail, indeterminate = false, dataTestId }: { label: string; value: number; detail?: string; subdetail?: string; indeterminate?: boolean; dataTestId?: string }) {
+  const percent = clampPercent(value);
+  return <div className="progress-block" data-testid={dataTestId}><div className="progress-caption"><strong>{label}</strong><span className="mono">{detail || `${percent.toFixed(0)}%`}</span></div><div className={`progress-track ${indeterminate ? 'is-indeterminate' : ''}`} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} {...(!indeterminate ? { 'aria-valuenow': percent } : {})}><span className="progress-fill" style={indeterminate ? undefined : { transform: `scaleX(${percent / 100})` }} /></div>{subdetail && <div className="progress-subdetail">{subdetail}</div>}</div>;
+}
+
+export function CountSummary({ items }: { items: string[] }) { return <div className="count-summary">{items.map(item => <span key={item}>{item}</span>)}</div>; }

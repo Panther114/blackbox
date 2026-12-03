@@ -35,6 +35,11 @@
     "sliders": "sliders-horizontal",
     "shield": "shield-check",
     "chevron-down": "chevron-down",
-    "trash": "trash"
+    "trash": "trash",
+    "submit": "file-up",
+    "send": "send",
+    "calendar": "calendar",
+    "paperclip": "paperclip",
+    "upload": "upload"
   }
 }

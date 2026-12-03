@@ -72,3 +72,6 @@ Thumbs.db
 # Tauri
 src-tauri/target/
 src-tauri/gen/
+
+# Claude Code local state
+.claude/

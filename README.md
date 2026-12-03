@@ -23,6 +23,14 @@ Requires Windows 10 or 11 (WebView2, included with Windows).
 
 Files already saved in the chosen layout are marked *Saved* and skipped. Only `pdf`, `ppt(x)`, `doc(x)` and `xls(x)` are saved; archives, images, media and other types are rejected.
 
+### Submissions
+
+**Submissions → Start a scan** signs in and reads every upload assignment in the courses that pass the course filter: due date, points, grade, the last attempt and the files handed in. The list is split into *To do*, *Past due*, *Submitted* and *Graded* and can be narrowed by course or text.
+
+Select an assignment, choose one or more files, optionally add a comment for the teacher, and **Submit**. Blackbox uploads the files through the assignment's own upload form and then reads the assignment page again: the result reads *Submitted and verified* only when Blackboard lists the new attempt with every file. Assignments that allow more than one attempt can be submitted again; a new attempt is added and earlier ones are kept.
+
+![Submissions](docs/screenshots/submissions.png)
+
 Other tabs: **Agent Skills** exports course text and attachments read-only for coding agents. **Settings** has course filters, diagnostics and updates.
 
 ![Settings](docs/screenshots/credentials.png)

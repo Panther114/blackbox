@@ -17,6 +17,7 @@ use crate::ledger::Ledger;
 use crate::model::{Course, DiscoveredFile};
 use crate::pipeline::{AppPaths, Credentials, Pipeline};
 use crate::settings::{normalize_blocked_courses, PasswordStore, Settings};
+use crate::submissions::Submissions;
 use crate::timeutil::iso_now;
 use crate::updater::Updater;
 
@@ -24,6 +25,7 @@ pub struct Core {
     pub data_dir: PathBuf,
     pub pipeline: Arc<Pipeline>,
     pub updater: Arc<Updater>,
+    pub submissions: Arc<Submissions>,
     pub emit: Emit,
     pub version: String,
 }
@@ -76,6 +78,13 @@ pub fn describe_event(name: &str, payload: &Value) -> Option<(&'static str, Stri
         "download:cancel" => Some(("warn", "Download cancelled by the user".into())),
         "instructions:write:complete" => Some(("info", format!("Wrote {} instruction files", payload.get("instructionsDownloaded").and_then(Value::as_u64).unwrap_or(0)))),
         "summary:ready" => Some(("info", "Run finished".into())),
+        "submissions:scan" if field("phase") == "done" => Some(("info", format!("Submission scan found {} assignments", payload.get("found").and_then(Value::as_u64).unwrap_or(0)))),
+        "submission:progress" => match field("step").as_str() {
+            "upload" => Some(("info", "Uploading an assignment submission".into())),
+            "done" => Some(("info", format!("Submission recorded by Blackboard (verified: {})", payload.get("verified").and_then(Value::as_bool).unwrap_or(false)))),
+            "failed" => Some(("error", "Submission was not recorded by Blackboard".into())),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -274,6 +283,30 @@ impl Core {
                 Ok(json!(courses))
             }
 
+            "scanSubmissions" => {
+                let credentials = self.credentials(&arg(0));
+                let settings = self.settings();
+                self.log("info", "Scanning courses for assignments");
+                self.submissions.scan(&self.pipeline, &credentials, &settings.blocked_courses, &settings.course_filter).await
+            }
+
+            "submitAssignment" => {
+                let request = arg(0);
+                let credentials = self.credentials(&request);
+                let result = self.submissions.submit(&self.pipeline, &credentials, &request).await;
+                if let Err(error) = &result {
+                    self.log("error", &format!("Submission failed: {error}"));
+                }
+                result
+            }
+
+            "cancelSubmissionScan" => Ok(self.submissions.cancel()),
+
+            "describeFiles" => {
+                let paths: Vec<PathBuf> = arg(0).as_array().map(|a| a.iter().filter_map(Value::as_str).map(PathBuf::from).filter(|p| p.is_file()).collect()).unwrap_or_default();
+                Ok(crate::submissions::describe_paths(&paths))
+            }
+
             "getAgentStatus" => {
                 let settings = self.settings();
                 Ok(json!({
@@ -395,7 +428,7 @@ mod tests {
         let emit: Emit = Arc::new(move |name, _| sink.lock().unwrap().push(name.to_string()));
         let server = mock::start("G1", "pw");
         let pipeline = Arc::new(Pipeline::with_base_url(emit.clone(), app_paths(data), None, &server.base));
-        (Core { data_dir: data.to_path_buf(), pipeline, updater: Arc::new(Updater::new("2.0.1", Box::new(|_| {}))), emit, version: "2.0.1".into() }, server)
+        (Core { data_dir: data.to_path_buf(), pipeline, updater: Arc::new(Updater::new("2.0.1", Box::new(|_| {}))), submissions: Arc::new(Submissions::new(emit.clone())), emit, version: "2.0.1".into() }, server)
     }
 
     #[tokio::test]

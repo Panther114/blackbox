@@ -16,6 +16,7 @@ mod timeutil;
 mod transfer;
 mod updater;
 mod weblogin;
+mod submissions;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,6 +75,13 @@ async fn bridge(handle: AppHandle, core: State<'_, Arc<Core>>, method: String, a
                 None => Value::Null,
             })
         }
+        "chooseSubmissionFiles" => {
+            let picked = tauri::async_runtime::spawn_blocking(move || handle.dialog().file().set_title("Choose files to submit").blocking_pick_files())
+                .await
+                .map_err(|e| e.to_string())?;
+            let paths: Vec<PathBuf> = picked.unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).collect();
+            Ok(submissions::describe_paths(&paths))
+        }
         "installUpdate" => {
             core.updater.install()?;
             // Give the installer a moment to start before this process lets go of its files.
@@ -109,7 +117,8 @@ fn build_core(handle: &AppHandle) -> Arc<Core> {
     let updater = Arc::new(Updater::new(&version, Box::new(move |state| {
         let _ = notifier.emit("workflow:event", json!({ "type": "update:state", "payload": state }));
     })));
-    Arc::new(Core { data_dir: dir, pipeline, updater, emit, version })
+    let submissions = Arc::new(submissions::Submissions::new(emit.clone()));
+    Arc::new(Core { data_dir: dir, pipeline, updater, submissions, emit, version })
 }
 
 /// Look for updates shortly after start and then every six hours, while the setting is on.
