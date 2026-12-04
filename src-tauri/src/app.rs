@@ -28,6 +28,8 @@ pub struct Core {
     pub submissions: Arc<Submissions>,
     pub emit: Emit,
     pub version: String,
+    /// Never open a sign-in window (the MCP server has none); sign in over HTTP only.
+    pub headless_only: bool,
 }
 
 fn text(value: &Value, key: &str) -> Option<String> {
@@ -140,6 +142,14 @@ fn writable(dir: &Path) -> bool {
 }
 
 impl Core {
+    /// A core without a window: the MCP server's. Sign-in that needs the browser window fails with a clear message.
+    pub fn headless(data_dir: PathBuf, version: String, emit: Emit, base: &str) -> Core {
+        let pipeline = Arc::new(Pipeline::with_base_url(emit.clone(), app_paths(&data_dir), None, base));
+        let updater = Arc::new(Updater::new(&version, Box::new(|_| {})));
+        let submissions = Arc::new(Submissions::new(emit.clone()).locked_in(&data_dir));
+        Core { data_dir, pipeline, updater, submissions, emit, version, headless_only: true }
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.data_dir.join("settings.json")
     }
@@ -163,7 +173,7 @@ impl Core {
         Credentials {
             username: text(payload, "username").filter(|u| !u.trim().is_empty()).unwrap_or(settings.username.clone()),
             password,
-            visible_browser: !flag(payload, "headless").unwrap_or(settings.headless),
+            visible_browser: !self.headless_only && !flag(payload, "headless").unwrap_or(settings.headless),
         }
     }
 
@@ -197,6 +207,7 @@ impl Core {
                     "courseFilter": settings.course_filter,
                     "autoCheckUpdates": settings.auto_check_updates,
                     "blockedCourses": settings.blocked_courses,
+                    "agentSubmissions": settings.agent_submissions,
                 }))
             }
 
@@ -208,6 +219,7 @@ impl Core {
                 settings.headless = true;
                 settings.course_filter.clear();
                 settings.blocked_courses.clear();
+                settings.agent_submissions = false;
                 settings.save(&self.settings_file())?;
                 self.passwords().clear();
                 Ok(json!({ "ok": true }))
@@ -310,7 +322,9 @@ impl Core {
             "getAgentStatus" => {
                 let settings = self.settings();
                 Ok(json!({
-                    "busy": self.pipeline.busy().is_some(),
+                    "busy": self.pipeline.busy_anywhere(),
+                    "agentSubmissions": settings.agent_submissions,
+                    "mcp": crate::mcp::launch_info(),
                     "configured": !settings.username.is_empty() && !self.passwords().read().is_empty(),
                     "downloadDir": settings.download_dir,
                     "harnessSkill": harness_skill_status(&home_dir()),
@@ -322,6 +336,14 @@ impl Core {
                 let credentials = self.credentials(&Value::Null);
                 let dir = text(&options, "outputDir").filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| self.downloads_dir());
                 self.pipeline.agent_sync(&credentials, &dir, flag(&options, "includeFiles").unwrap_or(false), flag(&options, "includeInstructions").unwrap_or(true)).await
+            }
+
+            "setAgentSubmissions" => {
+                let mut settings = self.settings();
+                settings.agent_submissions = flag(&arg(0), "enabled").unwrap_or(false);
+                settings.save(&self.settings_file())?;
+                self.log("info", if settings.agent_submissions { "Agents may now submit assignments over MCP" } else { "Agent submissions over MCP turned off" });
+                Ok(json!({ "agentSubmissions": settings.agent_submissions }))
             }
 
             "installHarnessSkill" => Ok(json!({ "harnessSkill": install_harness_skill(&self.downloads_dir(), &home_dir())? })),
@@ -352,6 +374,7 @@ impl Core {
             course_filter: text(payload, "courseFilter").unwrap_or(current.course_filter.clone()),
             auto_check_updates: flag(payload, "autoCheckUpdates").unwrap_or(current.auto_check_updates),
             blocked_courses: blocked,
+            agent_submissions: current.agent_submissions,
         };
         next.save(&self.settings_file())?;
         // A missing password keeps the stored one; an explicitly empty one clears it.
@@ -428,7 +451,7 @@ mod tests {
         let emit: Emit = Arc::new(move |name, _| sink.lock().unwrap().push(name.to_string()));
         let server = mock::start("G1", "pw");
         let pipeline = Arc::new(Pipeline::with_base_url(emit.clone(), app_paths(data), None, &server.base));
-        (Core { data_dir: data.to_path_buf(), pipeline, updater: Arc::new(Updater::new("2.0.1", Box::new(|_| {}))), submissions: Arc::new(Submissions::new(emit.clone())), emit, version: "2.0.1".into() }, server)
+        (Core { data_dir: data.to_path_buf(), pipeline, updater: Arc::new(Updater::new("2.0.1", Box::new(|_| {}))), submissions: Arc::new(Submissions::new(emit.clone())), emit, version: "2.0.1".into(), headless_only: false }, server)
     }
 
     #[tokio::test]

@@ -3,6 +3,7 @@ import { Icon, AppIcon } from "./components/Icons";
 import { Action, Surface, Scene, WorkspaceNavigation, WorkspaceHeading, WorkspaceFooter, ProgressBar, CountSummary } from "./components/Workspace";
 import { DotWave, DotWaveSetting, readDotWaveMode, saveDotWaveMode } from "./components/DotWave";
 import { SubmissionsView, useSubmissions, useSubmissionsDemo } from "./components/Submissions";
+import { AgentConnections } from "./components/AgentConnections";
 import type { DotWaveMode } from "./components/waveEngine";
 import { toGuiErrorMessage } from '../../errorMessage';
 import {
@@ -374,7 +375,7 @@ export function App() {
   useEffect(() => {
     if (DEMO_MODE) {
       const demoDownloadDir = 'C:\\Users\\demo\\Downloads\\Blackbox';
-      setVersion('2.1.0');
+      setVersion('2.1.1');
       setConfig(previous => ({ ...previous, username: 'g12345678', password: 'blackboard-demo-password', downloadDir: demoDownloadDir, headless: true, autoCheckUpdates: true }));
       setSavedPassword('blackboard-demo-password');
       setPasswordStored(true);
@@ -1083,6 +1084,14 @@ export function App() {
     });
   }
 
+  async function setAgentSubmissions(enabled: boolean) {
+    await runWithUiError(async () => {
+      const result = DEMO_MODE || !window.blackboxGui ? { agentSubmissions: enabled } : await window.blackboxGui.setAgentSubmissions({ enabled });
+      setAgentInfo(previous => ({ ...(previous || {}), agentSubmissions: result.agentSubmissions }));
+      setStatus(result.agentSubmissions ? 'Agents may submit assignments after a confirmed preview.' : 'Agent submissions are off.');
+    });
+  }
+
   async function checkUpdates() {
     setActiveView('settings'); setSettingsSection('updates'); await runWithUiError(async () => { if (DEMO_MODE || !window.blackboxGui) { setUpdateState({ status: 'idle', message: 'You are on the latest version.' }); return; } setUpdateState(await window.blackboxGui.checkForUpdates()); });
   }
@@ -1168,7 +1177,7 @@ export function App() {
 
 {activeView === 'submissions' && <SubmissionsView state={submissions} hasCredentials={hasCredentials} filteredCourses={config.blockedCourses.length} onOpenCredentials={() => { setActiveView('settings'); setSettingsSection('credentials'); }} />}
 
-{activeView === 'agent' && <section className="view" data-testid="agent-panel"><Surface className="panel agent-panel"><div className="surface-intro"><div><h2>Read-only course context</h2><p>Export instructions, assignments, announcements, and attachments for coding agents. The export never submits work or changes Blackboard.</p></div><span className={`state-badge ${agentInfo?.configured ? 'state-good' : 'state-warn'}`}>{agentInfo?.configured ? 'Configured' : 'Setup needed'}</span></div><div className="agent-summary"><div><span>Workflow</span><strong>{agentInfo?.busy ? 'Busy' : 'Idle'}</strong></div><div><span>Export folder</span><strong className="mono">{String(agentInfo?.downloadDir || paths.downloads || config.downloadDir)}</strong></div></div><div className="agent-actions"><Action className="btn-primary" onClick={syncAgent} disabled={Boolean(agentInfo?.busy) || !agentInfo?.configured}><Icon name="cloud-download" size={17} /> Build export</Action><Action className="btn-secondary" onClick={loadAgentStatus}><Icon name="refresh" size={17} /> Refresh status</Action></div><div className="integration-row"><div><strong>Harness skill</strong><p>Install the managed skill in <code>~/.agents/skills</code>. Compatible harnesses will discover it automatically.</p>{skillPath && <span className="mono">{skillPath}</span>}</div><div className="integration-actions"><span className={`state-badge ${harnessInstalled ? 'state-good' : 'state-neutral'}`}>{harnessInstalled ? 'Installed' : 'Not installed'}</span>{harnessInstalled ? <Action className="btn-danger" onClick={removeHarness}><Icon name="x" size={16} /> Remove from harnesses</Action> : <Action className="btn-secondary" onClick={installHarness}><Icon name="check" size={16} /> Install for harnesses</Action>}</div></div>{agentOutput && <div className="code-block"><pre>{JSON.stringify(agentOutput, null, 2)}</pre></div>}</Surface></section>}
+{activeView === 'agent' && <AgentConnections info={agentInfo} output={agentOutput} exportDir={String(agentInfo?.downloadDir || paths.downloads || config.downloadDir)} harnessInstalled={harnessInstalled} skillPath={skillPath} onExport={syncAgent} onRefresh={loadAgentStatus} onInstallSkill={installHarness} onRemoveSkill={removeHarness} onToggleSubmissions={setAgentSubmissions} />}
 
 {activeView === 'automation' && <section className="view" data-testid="automation-panel">
   <nav className="settings-tabs" aria-label="Automation sections">

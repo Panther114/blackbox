@@ -530,12 +530,14 @@ pub fn read_local_files(paths: &[PathBuf], max_bytes: Option<u64>) -> Result<Vec
 
 pub struct Submissions {
     emit: Emit,
+    /// Folder of the lock shared with other Blackbox processes; none in unit tests.
+    lock_dir: Option<PathBuf>,
     client: tokio::sync::Mutex<Option<BbClient>>,
     cancel: Mutex<CancellationToken>,
     busy: Mutex<bool>,
 }
 
-struct BusyGuard<'a>(&'a Mutex<bool>);
+struct BusyGuard<'a>(&'a Mutex<bool>, #[allow(dead_code)] Option<std::fs::File>);
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         *self.0.lock().unwrap() = false;
@@ -548,7 +550,17 @@ fn http_error(error: reqwest::Error) -> String {
 
 impl Submissions {
     pub fn new(emit: Emit) -> Self {
-        Self { emit, client: tokio::sync::Mutex::new(None), cancel: Mutex::new(CancellationToken::new()), busy: Mutex::new(false) }
+        Self { emit, lock_dir: None, client: tokio::sync::Mutex::new(None), cancel: Mutex::new(CancellationToken::new()), busy: Mutex::new(false) }
+    }
+
+    /// Share the submission lock with other Blackbox processes through a file in `dir`.
+    pub fn locked_in(mut self, dir: &Path) -> Self {
+        self.lock_dir = Some(dir.to_path_buf());
+        self
+    }
+
+    pub fn busy(&self) -> bool {
+        *self.busy.lock().unwrap() || self.lock_dir.as_deref().is_some_and(|dir| crate::runlock::is_held(dir, crate::runlock::SUBMISSIONS_LOCK))
     }
 
     fn begin(&self) -> Result<BusyGuard<'_>, String> {
@@ -556,8 +568,12 @@ impl Submissions {
         if *busy {
             return Err("A submission scan or upload is already running. Try again when it finishes.".into());
         }
+        let lock = match &self.lock_dir {
+            Some(dir) => Some(crate::runlock::acquire(dir, crate::runlock::SUBMISSIONS_LOCK, "A submission scan or upload is already running in another Blackbox process (the app window or an agent). Try again when it finishes.")?),
+            None => None,
+        };
         *busy = true;
-        Ok(BusyGuard(&self.busy))
+        Ok(BusyGuard(&self.busy, lock))
     }
 
     pub fn cancel(&self) -> Value {

@@ -98,6 +98,8 @@ export const DEMO_AGENT_STATUS = {
   downloadDir: 'C:\\Users\\demo\\Downloads\\Blackbox',
   harnessInstalled: false,
   harnessSkillPath: 'C:\\Users\\demo\\.agents\\skills\\blackbox',
+  agentSubmissions: false,
+  mcp: { command: 'C:\\Users\\demo\\AppData\\Local\\Blackbox\\blackbox.exe', args: ['--mcp'], name: 'blackbox' },
 };
 
 export const DEMO_AGENT_OUTPUT = {

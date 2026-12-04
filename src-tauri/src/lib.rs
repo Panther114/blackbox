@@ -17,6 +17,8 @@ mod transfer;
 mod updater;
 mod weblogin;
 mod submissions;
+mod runlock;
+mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,7 +39,7 @@ struct Shell {
     material: &'static str,
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join("Library").join("Application Support");
     #[cfg(not(target_os = "macos"))]
@@ -117,8 +119,8 @@ fn build_core(handle: &AppHandle) -> Arc<Core> {
     let updater = Arc::new(Updater::new(&version, Box::new(move |state| {
         let _ = notifier.emit("workflow:event", json!({ "type": "update:state", "payload": state }));
     })));
-    let submissions = Arc::new(submissions::Submissions::new(emit.clone()));
-    Arc::new(Core { data_dir: dir, pipeline, updater, submissions, emit, version })
+    let submissions = Arc::new(submissions::Submissions::new(emit.clone()).locked_in(&dir));
+    Arc::new(Core { data_dir: dir, pipeline, updater, submissions, emit, version, headless_only: false })
 }
 
 /// Look for updates shortly after start and then every six hours, while the setting is on.
@@ -135,6 +137,10 @@ fn schedule_update_checks(core: Arc<Core>) {
 }
 
 pub fn run() {
+    // `blackbox --mcp`: serve the Model Context Protocol over stdio for coding agents. No window, no single-instance hand-off.
+    if std::env::args().skip(1).any(|arg| arg == "--mcp") {
+        std::process::exit(mcp::serve(data_dir()));
+    }
     // Developer hook: expose the WebView2 DevTools port so a script can capture a hidden window.
     if let Ok(port) = std::env::var("BLACKBOX_CDP_PORT") {
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", format!("--remote-debugging-port={port}"));

@@ -19,6 +19,8 @@ pub struct Settings {
     pub course_filter: String,
     pub auto_check_updates: bool,
     pub blocked_courses: Vec<BlockedCourse>,
+    /// Lets agents connected over MCP upload assignment submissions. Off unless the user turns it on.
+    pub agent_submissions: bool,
 }
 
 pub fn default_download_dir() -> String {
@@ -35,6 +37,7 @@ impl Default for Settings {
             course_filter: String::new(),
             auto_check_updates: true,
             blocked_courses: Vec::new(),
+            agent_submissions: false,
         }
     }
 }
@@ -70,6 +73,7 @@ impl Settings {
             course_filter: text("courseFilter", ""),
             auto_check_updates: flag("autoCheckUpdates", defaults.auto_check_updates),
             blocked_courses: normalize_blocked_courses(value.get("blockedCourses").unwrap_or(&Value::Null)),
+            agent_submissions: flag("agentSubmissions", false),
         }
     }
 

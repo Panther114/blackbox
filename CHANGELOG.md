@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.1] - 2026-12-04
+
+### Added
+- MCP server: `blackbox --mcp` serves the Model Context Protocol over stdio, so Claude Code, Codex, Cursor, VS Code, Claude Desktop and other MCP clients can list courses and files, download files, export course content, and list assignments. The app window does not need to be open.
+- Agents can submit assignments through a two-step preview and confirmation token, only after the user turns on "Allow agents to submit assignments". Files changed after the preview are refused.
+- The read-only course export is available to MCP clients as `blackbox://export/` resources.
+- Agents tab (formerly Agent Skills) with the MCP command, copyable configuration per client, the submission switch, the skill and the export.
+- MCP documentation in `docs/mcp.md`.
+
+### Changed
+- The managed Agent Skill describes the MCP tools and the submission rules.
+- One download workflow and one submission run at a time across the app window and agent sessions.
+
 ## [2.1.0] - 2026-12-04
 
 ### Added

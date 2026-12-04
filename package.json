@@ -1,6 +1,6 @@
 {
   "name": "blackbox",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "BlackboardChina course-material downloader",
   "main": "dist/gui/main.js",
   "scripts": {

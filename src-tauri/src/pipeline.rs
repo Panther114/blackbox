@@ -61,6 +61,8 @@ pub struct Pipeline {
     session: tokio::sync::Mutex<Option<Session>>,
     cancel: Mutex<CancellationToken>,
     busy: Mutex<Option<&'static str>>,
+    /// Held while `busy` is set, so other Blackbox processes see the run too.
+    process_lock: Mutex<Option<std::fs::File>>,
 }
 
 fn now_pair() -> (String, String) {
@@ -89,7 +91,7 @@ impl Pipeline {
     }
 
     pub fn with_base_url(emit: Emit, paths: AppPaths, browser_login: Option<BrowserLogin>, base_url: &str) -> Self {
-        Self { emit, paths, base_url: base_url.to_string(), browser_login, session: tokio::sync::Mutex::new(None), cancel: Mutex::new(CancellationToken::new()), busy: Mutex::new(None) }
+        Self { emit, paths, base_url: base_url.to_string(), browser_login, session: tokio::sync::Mutex::new(None), cancel: Mutex::new(CancellationToken::new()), busy: Mutex::new(None), process_lock: Mutex::new(None) }
     }
 
     pub fn base_url(&self) -> &str {
@@ -103,6 +105,15 @@ impl Pipeline {
 
     pub fn busy(&self) -> Option<&'static str> {
         *self.busy.lock().unwrap()
+    }
+
+    /// Busy here or in another Blackbox process (the app window or an agent's MCP server).
+    pub fn busy_anywhere(&self) -> bool {
+        self.busy().is_some() || crate::runlock::is_held(&self.paths.data_dir, crate::runlock::WORKFLOW_LOCK)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.paths.data_dir
     }
 
     // -- Login -----------------------------------------------------------------
@@ -150,11 +161,18 @@ impl Pipeline {
         if let Some(current) = *busy {
             return Err(format!("A Blackboard workflow is already running ({current}). Try again when it finishes."));
         }
+        let lock = crate::runlock::acquire(
+            &self.paths.data_dir,
+            crate::runlock::WORKFLOW_LOCK,
+            "A Blackboard workflow is already running in another Blackbox process (the app window or an agent). Try again when it finishes.",
+        )?;
+        *self.process_lock.lock().unwrap() = Some(lock);
         *busy = Some(owner);
         Ok(())
     }
 
     fn end(&self) {
+        *self.process_lock.lock().unwrap() = None;
         *self.busy.lock().unwrap() = None;
     }
 

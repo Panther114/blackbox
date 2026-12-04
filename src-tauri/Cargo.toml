@@ -1,9 +1,9 @@
 [package]
 name = "blackbox"
-version = "2.1.0"
+version = "2.1.1"
 description = "BlackboardChina course-material downloader"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.89"
 
 [lib]
 name = "blackbox_lib"
@@ -23,7 +23,7 @@ percent-encoding = "2"
 unicode-normalization = "0.1"
 scraper = "0.27.0"
 reqwest = { version = "0.13.3", default-features = false, features = ["native-tls", "cookies", "stream", "gzip", "form", "multipart"] }
-tokio = { version = "1.53.2", features = ["fs", "sync", "time", "macros", "rt-multi-thread"] }
+tokio = { version = "1.53.2", features = ["fs", "sync", "time", "macros", "rt-multi-thread", "io-std", "io-util"] }
 futures-util = "0.3.34"
 tokio-util = "0.7.19"
 base64 = "0.23.1"

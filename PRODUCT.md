@@ -16,7 +16,7 @@ A Windows Electron application for discovering courses, selecting files and inst
 
 ## Operating Context
 
-Downloads, Automation, Agent Skills and Settings are the four existing views. Settings includes credentials, courses, diagnostics and updates. Download stages are preparation, courses, files, transfer and summary.
+Downloads, Submissions, Automation, Agents and Settings are the five existing views. Agents covers the MCP server configuration, the agent submission switch, the managed skill and the read-only export. Settings includes credentials, courses, diagnostics and updates. Download stages are preparation, courses, files, transfer and summary.
 
 ## Capabilities and Constraints
 

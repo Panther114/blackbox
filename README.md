@@ -1,6 +1,6 @@
 # Blackbox
 
-A small Windows app that downloads your course documents from BlackboardChina. Pick courses, pick files, save them. It only reads Blackboard; it never submits coursework or changes anything.
+A small Windows app that downloads your course documents from BlackboardChina and submits assignments. Pick courses, pick files, save them. Coding agents can use the same functions through the built-in MCP server.
 
 ![Choose files](docs/screenshots/files.png)
 
@@ -31,7 +31,19 @@ Select an assignment, choose one or more files, optionally add a comment for the
 
 ![Submissions](docs/screenshots/submissions.png)
 
-Other tabs: **Agent Skills** exports course text and attachments read-only for coding agents. **Settings** has course filters, diagnostics and updates.
+### Agents (MCP)
+
+Blackbox doubles as a [Model Context Protocol](https://modelcontextprotocol.io) server for coding agents such as Claude Code, Codex, Cursor and VS Code. Register the installed program with the argument `--mcp`; the **Agents** tab shows the exact command and a ready-to-copy configuration for each client. For example, in Claude Code:
+
+```powershell
+claude mcp add --scope user blackbox -- "$env:LOCALAPPDATA\Blackbox\blackbox.exe" --mcp
+```
+
+Agents can list courses and files, download files, export course text as Markdown, and list assignments. Submitting is off until **Allow agents to submit assignments** is turned on, and every upload then needs a preview the user has approved. The tab also installs an Agent Skill in `~/.agents/skills` and builds the read-only export. The full tool reference is in [docs/mcp.md](docs/mcp.md).
+
+![Agents](docs/screenshots/agents.png)
+
+**Settings** has course filters, diagnostics and updates.
 
 ![Settings](docs/screenshots/credentials.png)
 

@@ -26,8 +26,8 @@ const allDestinations = [
   },
   {
     id: 'agent' as const,
-    label: 'Agent Skills',
-    hint: 'Read-only tools and harnesses',
+    label: 'Agents',
+    hint: 'MCP server, skill and export for agents',
     icon: 'agent' as const,
   },
   {

@@ -40,6 +40,7 @@ declare global {
       syncAgent: (payload?: Record<string, unknown>) => Promise<Record<string, unknown>>;
       installHarnessSkill: () => Promise<Record<string, unknown>>;
       removeHarnessSkill: () => Promise<Record<string, unknown>>;
+      setAgentSubmissions: (payload: { enabled: boolean }) => Promise<{ agentSubmissions: boolean }>;
       getUpdateState: () => Promise<Record<string, unknown>>;
       checkForUpdates: () => Promise<Record<string, unknown>>;
       downloadUpdate: () => Promise<Record<string, unknown>>;
