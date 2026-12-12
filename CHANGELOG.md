@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.2] - 2026-12-12
+
+### Added
+- Submissions tab: an open, draft or overdue assignment can be marked as **Not needed** when a teacher posted it only as a notice. It leaves To do and Past due, appears under a new Not needed tab, and can be restored there. Agents see the mark as `notNeeded` and `actionRequired: false`.
+- MCP: `list_assignments` reports whether Blackboard was queried in the call (`refreshed`, `refreshedAt`, `fromCache`) and each course's `courseStatus` (`fetched`, `cached` or `failed`). With `course_ids` and `refresh`, only those courses are scanned.
+- MCP: every listing and export returns a `coverage` list with each course's status (`complete`, `partial`, `skipped`, `blocked`, `failed`) and the reason.
+- MCP: files carry Blackboard's `updatedAt` (`Last-Modified`); content items, announcements and assignments carry `publishedAt` and `updatedAt` when Blackboard shows them.
+- MCP: `export_course_content` accepts `course_ids`; the other courses keep their previous export.
+- MCP: a `busy` answer says what is running, its progress and an estimated finish time, with `retryAfterSeconds`.
+- MCP: cancelled downloads, exports, listings and assignment scans list what they finished in `partial`; `get_status` returns the last such run.
+- MCP: `get_assignment` returns one schema for every course: due date with its UTC offset, submission state, attempt count, last attempt and attachment names.
+
+### Fixed
+- Blackboard times written with seconds ("8:12:45 PM") were read as morning times.
+
 ## [2.1.1] - 2026-12-04
 
 ### Added

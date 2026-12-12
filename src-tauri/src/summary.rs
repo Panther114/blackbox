@@ -34,6 +34,19 @@ pub struct Summary {
     pub cancelled: bool,
     pub download_dir: String,
     pub duration_ms: u64,
+    /// Files saved in this run, so a stopped run can be resumed without starting over.
+    #[serde(default)]
+    pub saved_files: Vec<SavedFile>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFile {
+    pub name: String,
+    pub url: String,
+    /// The folder it was saved in; empty for a flat run.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
 }
 
 #[derive(Serialize)]

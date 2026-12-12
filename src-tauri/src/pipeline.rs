@@ -20,7 +20,7 @@ use crate::ledger::Ledger;
 use crate::markdown::stable_id;
 use crate::model::{AgentAttachment, BlockedCourse, ContentItem, Course, DiscoveredFile, ExistingFileState};
 use crate::parse::{collect_download_candidates, parse_content_items, parse_content_links, parse_courses, parse_sidebar_links, parse_subfolders};
-use crate::summary::{write_run_summary, FailedFile, Summary};
+use crate::summary::{write_run_summary, FailedFile, SavedFile, Summary};
 use crate::timeutil::iso_now;
 
 const MAX_FOLDER_DEPTH: usize = 10;
@@ -73,6 +73,39 @@ struct Walk {
     files: Vec<DiscoveredFile>,
     items: Vec<ContentItem>,
     warnings: Vec<String>,
+    /// The course page itself could not be opened.
+    failed: bool,
+    cancelled: bool,
+    sections: usize,
+    pages_read: usize,
+    pages_failed: usize,
+}
+
+impl Walk {
+    /// This course's entry in a result's `coverage` list.
+    fn coverage(&self, course: &Course) -> Value {
+        let (status, reason) = if self.failed {
+            ("failed", self.warnings.first().cloned().unwrap_or_else(|| "The course page could not be opened.".into()))
+        } else if self.cancelled {
+            ("partial", "Cancelled while this course was being read.".to_string())
+        } else if self.sections == 0 {
+            ("partial", "No content sections were found in the course menu, so nothing in this course was checked.".to_string())
+        } else if self.pages_failed > 0 {
+            ("partial", format!("{} page(s) could not be opened; items on them may be missing.", self.pages_failed))
+        } else {
+            ("complete", String::new())
+        };
+        json!({
+            "id": course.id, "name": course.name, "status": status, "reason": reason,
+            "sections": self.sections, "pagesRead": self.pages_read, "pagesFailed": self.pages_failed,
+            "files": self.files.len(), "items": self.items.len(),
+        })
+    }
+}
+
+/// A coverage entry for a course that was not read.
+pub fn not_read(course: &Course, status: &str, reason: &str) -> Value {
+    json!({ "id": course.id, "name": course.name, "status": status, "reason": reason, "files": 0, "items": 0 })
 }
 
 async fn fetch_page(client: &BbClient, url: &str) -> Result<String, String> {
@@ -168,10 +201,22 @@ impl Pipeline {
         )?;
         *self.process_lock.lock().unwrap() = Some(lock);
         *busy = Some(owner);
+        let operation = match owner {
+            "download" => "File listing or download",
+            "courses" => "Course list",
+            "login-test" => "Sign-in test",
+            "agent" => "Course content export",
+            other => other,
+        };
+        crate::activity::begin(&self.paths.data_dir, crate::runlock::WORKFLOW_LOCK, operation);
         Ok(())
     }
 
     fn end(&self) {
+        // Only a run this pipeline started has an activity record to clear.
+        if self.busy.lock().unwrap().is_some() {
+            crate::activity::end(&self.paths.data_dir, crate::runlock::WORKFLOW_LOCK);
+        }
         *self.process_lock.lock().unwrap() = None;
         *self.busy.lock().unwrap() = None;
     }
@@ -233,18 +278,21 @@ impl Pipeline {
         include_announcements: bool,
         on_section: &(dyn Fn(&str) + Send + Sync),
     ) -> Walk {
-        let mut walk = Walk { files: Vec::new(), items: Vec::new(), warnings: Vec::new() };
+        let mut walk = Walk { files: Vec::new(), items: Vec::new(), warnings: Vec::new(), failed: false, cancelled: false, sections: 0, pages_read: 0, pages_failed: 0 };
         let base = client.base_url().to_string();
         let course_html = match fetch_page(client, &course.url).await {
             Ok(html) => html,
             Err(error) => {
+                walk.failed = true;
                 walk.warnings.push(format!("Could not scan {}: {error}", course.name));
                 return walk;
             }
         };
         let links = parse_sidebar_links(&course_html, &base, include_announcements);
+        walk.sections = links.len();
         for link in links {
             if self.cancel.lock().unwrap().is_cancelled() {
+                walk.cancelled = true;
                 break;
             }
             on_section(&link.title);
@@ -257,10 +305,12 @@ impl Pipeline {
                 let html = match fetch_page(client, &url).await {
                     Ok(html) => html,
                     Err(_) => {
+                        walk.pages_failed += 1;
                         walk.warnings.push(format!("Could not open {} / {}", course.name, link.title));
                         continue;
                     }
                 };
+                walk.pages_read += 1;
                 if want_items {
                     if let Some(items) = parse_content_items(&html, course, &link.title, &folder_path, &url, &base) {
                         walk.items.extend(items);
@@ -280,6 +330,7 @@ impl Pipeline {
                                 size: None,
                                 mime_type: None,
                                 file_type,
+                                updated_at: None,
                                 status: "pending".into(),
                             });
                         }
@@ -313,8 +364,10 @@ impl Pipeline {
         (self.emit)("files:discovery:start", json!({ "courseCount": courses.len() }));
 
         let mut discovered: Vec<DiscoveredFile> = Vec::new();
+        let mut coverage: Vec<Value> = Vec::new();
         for (index, course) in courses.iter().enumerate() {
             if self.cancel.lock().unwrap().is_cancelled() {
+                coverage.extend(courses[index..].iter().map(|c| not_read(c, "skipped", "Cancelled before this course was read.")));
                 break;
             }
             let found_so_far = discovered.len();
@@ -325,6 +378,7 @@ impl Pipeline {
             };
             progress("");
             let walk = self.walk_course(&client, download_dir, course, true, false, false, &progress).await;
+            coverage.push(walk.coverage(course));
             discovered.extend(walk.files);
             (self.emit)("files:discovery:progress", json!({ "phase": "courses", "completed": index + 1, "total": courses.len(), "currentCourse": course.name, "currentSection": "", "filesFound": discovered.len() }));
         }
@@ -352,7 +406,7 @@ impl Pipeline {
             session.existing = existing.clone();
             session.scan_dir = download_dir.to_path_buf();
         }
-        Ok(json!({ "discovered": discovered, "enriched": enriched, "files": enriched, "skippedOnDisk": any, "existing": existing }))
+        Ok(json!({ "discovered": discovered, "enriched": enriched, "files": enriched, "skippedOnDisk": any, "existing": existing, "coverage": coverage, "cancelled": self.cancel.lock().unwrap().is_cancelled() }))
     }
 
     // -- Download ------------------------------------------------------------------
@@ -420,9 +474,16 @@ impl Pipeline {
 
         if !files.is_empty() && !cancel.is_cancelled() {
             let downloader = Downloader::new(session.client.http().clone(), session.ledger.clone(), download_dir.to_path_buf(), self.emit.clone(), cancel.clone());
+            crate::activity::progress(&self.paths.data_dir, crate::runlock::WORKFLOW_LOCK, "Downloading files", Some(0), Some(files.len() as u64), None);
+            let folders: HashMap<&str, &str> = files.iter().map(|f| (f.url.as_str(), f.save_path.as_str())).collect();
             for result in downloader.download_files(files.clone(), layout).await {
                 match result.outcome {
-                    Outcome::Completed => summary.files_downloaded += 1,
+                    Outcome::Completed => {
+                        summary.files_downloaded += 1;
+                        // A flat run saves into the course folder, not the section folder it was found in.
+                        let folder = if layout == DownloadLayout::Flat { String::new() } else { folders.get(result.url.as_str()).map(|f| f.to_string()).unwrap_or_default() };
+                        summary.saved_files.push(SavedFile { name: result.name.clone(), url: result.url.clone(), folder });
+                    }
                     Outcome::Skipped => summary.files_skipped += 1,
                     Outcome::Rejected => summary.files_rejected += 1,
                     Outcome::Failed => {
@@ -482,23 +543,56 @@ impl Pipeline {
         result
     }
 
-    /// Read-only export of instructions and attachments for coding agents.
-    pub async fn agent_sync(&self, credentials: &Credentials, download_dir: &Path, include_files: bool, include_instructions: bool) -> Result<Value, String> {
+    /// Read-only export of instructions and attachments for coding agents. `only` limits it to those course ids;
+    /// courses not read keep their previous export. `not_needed` lists assignments the user marked as notices.
+    pub async fn agent_sync(&self, credentials: &Credentials, download_dir: &Path, include_files: bool, include_instructions: bool, only: &[String], not_needed: Vec<(String, String, String)>) -> Result<Value, String> {
         self.begin("agent")?;
-        let result = self.agent_sync_inner(credentials, download_dir, include_files, include_instructions).await;
+        let result = self.agent_sync_inner(credentials, download_dir, include_files, include_instructions, only, not_needed).await;
         self.end();
         result
     }
 
-    async fn agent_sync_inner(&self, credentials: &Credentials, download_dir: &Path, include_files: bool, include_instructions: bool) -> Result<Value, String> {
+    async fn agent_sync_inner(&self, credentials: &Credentials, download_dir: &Path, include_files: bool, include_instructions: bool, only: &[String], not_needed: Vec<(String, String, String)>) -> Result<Value, String> {
         *self.cancel.lock().unwrap() = CancellationToken::new();
+        crate::activity::progress(&self.paths.data_dir, crate::runlock::WORKFLOW_LOCK, "Signing in", Some(0), Some(0), None);
         let (client, portal) = self.open(credentials).await?;
-        let courses = parse_courses(&portal, client.base_url());
+        let account = parse_courses(&portal, client.base_url());
+        let mut coverage: Vec<Value> = Vec::new();
+        let mut keep: Vec<String> = Vec::new();
+        let courses: Vec<Course> = account.iter().filter(|c| only.is_empty() || only.contains(&c.id)).cloned().collect();
+        if !only.is_empty() {
+            if courses.is_empty() {
+                return Err(format!("None of the requested course ids ({}) is a course on this account. Call list_courses for valid ids.", only.join(", ")));
+            }
+            for course in account.iter().filter(|c| !only.contains(&c.id)) {
+                coverage.push(not_read(course, "skipped", "Not requested."));
+                keep.push(course.id.clone());
+            }
+            for id in only.iter().filter(|id| !account.iter().any(|c| &c.id == *id)) {
+                coverage.push(json!({ "id": id, "name": Value::Null, "status": "skipped", "reason": "Not a course on this account.", "files": 0, "items": 0 }));
+            }
+        }
         let mut files = Vec::new();
         let mut items = Vec::new();
         let mut warnings = Vec::new();
-        for course in &courses {
+        let mut read: Vec<String> = Vec::new();
+        let mut file_course: HashMap<String, String> = HashMap::new();
+        for (index, course) in courses.iter().enumerate() {
+            crate::activity::progress(&self.paths.data_dir, crate::runlock::WORKFLOW_LOCK, "Reading course content", Some(index as u64), Some(courses.len() as u64), Some(&course.name));
+            if self.cancel.lock().unwrap().is_cancelled() {
+                coverage.push(not_read(course, "skipped", "Cancelled before this course was read."));
+                keep.push(course.id.clone());
+                continue;
+            }
             let walk = self.walk_course(&client, download_dir, course, true, include_instructions, true, &|_| {}).await;
+            coverage.push(walk.coverage(course));
+            if walk.cancelled {
+                // Half a course would replace a whole one: keep its previous export instead.
+                keep.push(course.id.clone());
+                continue;
+            }
+            read.push(course.id.clone());
+            file_course.extend(walk.files.iter().map(|f| (f.url.clone(), course.id.clone())));
             files.extend(walk.files);
             items.extend(walk.items);
             warnings.extend(walk.warnings);
@@ -511,23 +605,31 @@ impl Pipeline {
                     id: stable_id("attachment", &f.url),
                     name: f.name.clone(),
                     url: f.url.clone(),
+                    course_id: file_course.get(&f.url).cloned().unwrap_or_default(),
                     course_name: f.course_name.clone(),
                     section_name: f.section_name.clone(),
                     relative_path: local.strip_prefix(download_dir).ok().map(|p| p.to_string_lossy().into_owned()),
                     local_path: Some(local.to_string_lossy().into_owned()),
                     size: f.size,
                     mime_type: f.mime_type.clone(),
+                    published_at: None,
+                    updated_at: f.updated_at.clone(),
                     status: "pending".into(),
                 }
             })
             .collect();
 
-        if include_files {
+        let cancelled = self.cancel.lock().unwrap().is_cancelled();
+        if include_files && !cancelled {
             let ledger = Arc::new(Mutex::new(Ledger::open(&self.paths.data_dir)));
             let downloader = Downloader::new(client.http().clone(), ledger, download_dir.to_path_buf(), self.emit.clone(), self.cancel.lock().unwrap().clone());
             let described = downloader.fetch_metadata(files).await;
+            let updated: HashMap<String, Option<String>> = described.iter().map(|f| (f.url.clone(), f.updated_at.clone())).collect();
             let results: HashMap<String, Outcome> = downloader.download_files(described, DownloadLayout::Hierarchy).await.into_iter().map(|r| (r.url, r.outcome)).collect();
             for attachment in &mut attachments {
+                if let Some(Some(at)) = updated.get(&attachment.url) {
+                    attachment.updated_at = Some(at.clone());
+                }
                 attachment.status = match results.get(&attachment.url) {
                     Some(Outcome::Completed) => "downloaded",
                     Some(Outcome::Skipped) => "skipped",
@@ -537,14 +639,20 @@ impl Pipeline {
                 .into();
             }
         }
-        let (manifest_path, manifest) = write_agent_export(download_dir, client.base_url(), &courses, &items, &attachments, &warnings)?;
+        let cancelled = self.cancel.lock().unwrap().is_cancelled();
+        let context = crate::export::ExportContext { keep_course_ids: keep, coverage, scope: if only.is_empty() { json!("all") } else { json!(only) }, not_needed };
+        let fresh: Vec<Course> = courses.iter().filter(|c| read.contains(&c.id)).cloned().collect();
+        let (manifest_path, manifest) = write_agent_export(download_dir, client.base_url(), &fresh, &items, &attachments, &warnings, context)?;
         Ok(json!({
             "manifestPath": manifest_path,
             "courses": manifest.summary.courses,
             "items": manifest.summary.items,
             "attachments": manifest.summary.attachments,
             "downloadedFiles": manifest.summary.downloaded_files,
-            "warnings": manifest.warnings
+            "warnings": manifest.warnings,
+            "coverage": manifest.coverage,
+            "coursesRead": read,
+            "cancelled": cancelled,
         }))
     }
 }
@@ -676,7 +784,7 @@ mod tests {
         assert_eq!(pipeline.scan_courses(&credentials("pw")).await.unwrap().len(), 1);
         assert!(pipeline.test_login(&credentials("pw")).await.is_ok());
         assert!(pipeline.test_login(&credentials("nope")).await.is_err());
-        let exported = pipeline.agent_sync(&credentials("pw"), downloads.path(), false, true).await.unwrap();
+        let exported = pipeline.agent_sync(&credentials("pw"), downloads.path(), false, true, &[], vec![]).await.unwrap();
         assert_eq!(exported["courses"], 1);
         assert!(downloads.path().join("agent-export/manifest.json").exists());
     }

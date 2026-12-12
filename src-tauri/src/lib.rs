@@ -19,6 +19,8 @@ mod weblogin;
 mod submissions;
 mod runlock;
 mod mcp;
+mod marks;
+mod activity;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -112,6 +114,7 @@ fn build_core(handle: &AppHandle) -> Arc<Core> {
         if let Some((level, message)) = describe_event(name, &payload) {
             write_log(&log_dir, level, &message);
         }
+        activity::observe(&log_dir, name, &payload);
         let _ = events.emit("workflow:event", json!({ "type": name, "payload": payload }));
     });
     let pipeline = Arc::new(Pipeline::with_base_url(emit.clone(), app_paths(&dir), Some(weblogin::browser_login(handle.clone(), app::base_url())), &app::base_url()));

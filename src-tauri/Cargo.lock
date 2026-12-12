@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "base64 0.23.1",
  "futures-util",

@@ -172,7 +172,8 @@ impl Downloader {
             return None;
         }
         let file_type = normalized.extension.or_else(|| allowed_ext_from_name(&file.name)).or_else(|| extension_of(&file.name)).map(|e| e.to_uppercase());
-        Some(DiscoveredFile { name, size, mime_type: mime, file_type, ..file.clone() })
+        let updated_at = header_text(&response, reqwest::header::LAST_MODIFIED).and_then(|h| crate::timeutil::parse_http_date(&h)).map(crate::timeutil::iso_from_millis);
+        Some(DiscoveredFile { name, size, mime_type: mime, file_type, updated_at: updated_at.or_else(|| file.updated_at.clone()), ..file.clone() })
     }
 
     // -- What is already on disk ----------------------------------------------
@@ -440,6 +441,7 @@ mod tests {
                 size: None,
                 mime_type: None,
                 file_type: None,
+                updated_at: None,
                 status: "pending".into(),
             }
         }

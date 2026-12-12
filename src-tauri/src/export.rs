@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::Serialize;
+use serde_json::{json, Value};
 
 use crate::files::sanitize_filename;
 use crate::model::{AgentAttachment, ContentItem, Course};
@@ -23,6 +24,13 @@ fn absolute(path: &Path) -> PathBuf {
 
 fn points_line(item: &ContentItem) -> Option<String> {
     item.points.as_deref().filter(|p| !p.is_empty()).map(|p| format!("points: {}", json_str(p)))
+}
+
+fn date_lines(item: &ContentItem) -> [String; 2] {
+    [
+        item.published_at.as_deref().map(|v| format!("published_at: {v}")).unwrap_or_default(),
+        item.updated_at.as_deref().map(|v| format!("updated_at: {v}")).unwrap_or_default(),
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -76,6 +84,8 @@ fn instruction_markdown(item: &ContentItem) -> String {
         item.available_at.as_deref().filter(|v| !v.is_empty()).map(|v| format!("available_at: {v}")).unwrap_or_default(),
         item.due_at.as_deref().filter(|v| !v.is_empty()).map(|v| format!("due_at: {v}")).unwrap_or_default(),
         points_line(item).unwrap_or_default(),
+        date_lines(item)[0].clone(),
+        date_lines(item)[1].clone(),
         format!("content_hash: {}", item.content_hash),
         "---".to_string(),
         String::new(),
@@ -170,9 +180,32 @@ pub struct AgentManifest {
     pub attachments: Vec<AgentAttachment>,
     pub warnings: Vec<String>,
     pub summary: ManifestSummary,
+    /// Every course with what this export did with it (complete, partial, skipped, blocked, failed) and when (`asOf`).
+    pub coverage: Vec<Value>,
+    /// The courses this export was asked to read: "all" or a list of course ids.
+    pub scope: Value,
+    /// Assignments the user marked as not needed (notices that need no submission).
+    #[serde(rename = "notNeededAssignments")]
+    pub not_needed_assignments: Vec<Value>,
 }
 
-fn agent_item_markdown(item: &ContentItem) -> String {
+/// What an export carries beyond the content it read.
+#[derive(Default)]
+pub struct ExportContext {
+    /// Courses not read this time whose items are carried over from the previous export, when it has them.
+    pub keep_course_ids: Vec<String>,
+    pub coverage: Vec<Value>,
+    pub scope: Value,
+    /// `(course id, assignment id, marked at)` for assignments marked as not needed.
+    pub not_needed: Vec<(String, String, String)>,
+}
+
+fn content_id_of(url: &str) -> Option<&str> {
+    let start = url.find("content_id=")? + "content_id=".len();
+    url[start..].split(['&', '#']).next().filter(|id| !id.is_empty())
+}
+
+fn agent_item_markdown(item: &ContentItem, not_needed: bool) -> String {
     let lines = [
         "---".to_string(),
         format!("id: {}", item.id),
@@ -181,6 +214,9 @@ fn agent_item_markdown(item: &ContentItem) -> String {
         format!("source: {}", json_str(&item.source_url)),
         item.due_at.as_deref().filter(|v| !v.is_empty()).map(|v| format!("due_at: {v}")).unwrap_or_default(),
         points_line(item).unwrap_or_default(),
+        date_lines(item)[0].clone(),
+        date_lines(item)[1].clone(),
+        if not_needed { "not_needed: true".to_string() } else { String::new() },
         "---".to_string(),
         String::new(),
         format!("# {}", item.title),
@@ -200,6 +236,7 @@ pub fn write_agent_export(
     items: &[ContentItem],
     attachments: &[AgentAttachment],
     warnings: &[String],
+    context: ExportContext,
 ) -> Result<(PathBuf, AgentManifest), String> {
     let root = absolute(output_dir).join("agent-export");
     let stamp = format!("{}-{}", std::process::id(), now_millis());
@@ -207,31 +244,76 @@ pub fn write_agent_export(
     let backup = PathBuf::from(format!("{}.bak-{stamp}", root.display()));
     let _ = fs::remove_dir_all(&temp);
     fs::create_dir_all(&temp).map_err(|e| e.to_string())?;
+    let generated_at = iso_now();
 
-    for item in items {
+    // Carry over the courses this export did not read from the previous export, so a scoped or stopped export never drops them.
+    let mut courses: Vec<ManifestCourse> = courses.iter().map(|c| ManifestCourse { id: c.id.clone(), name: c.name.clone(), url: c.url.clone() }).collect();
+    let mut items: Vec<ContentItem> = items.to_vec();
+    let mut attachments: Vec<AgentAttachment> = attachments.to_vec();
+    let mut coverage = context.coverage;
+    for entry in &mut coverage {
+        if let Some(object) = entry.as_object_mut() {
+            object.entry("asOf").or_insert(json!(generated_at));
+        }
+    }
+    let previous: Option<Value> = fs::read_to_string(root.join("manifest.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
+    if let (Some(previous), false) = (&previous, context.keep_course_ids.is_empty()) {
+        let previous_at = previous["generatedAt"].clone();
+        for id in &context.keep_course_ids {
+            let Some(course) = previous["courses"].as_array().and_then(|list| list.iter().find(|c| c["id"].as_str() == Some(id.as_str()))) else { continue };
+            let name = course["name"].as_str().unwrap_or("").to_string();
+            courses.retain(|c| &c.id != id);
+            courses.push(ManifestCourse { id: id.clone(), name: name.clone(), url: course["url"].as_str().unwrap_or("").to_string() });
+            let old_items: Vec<ContentItem> = previous["items"].as_array().into_iter().flatten().filter(|i| i["courseId"].as_str() == Some(id.as_str())).filter_map(|i| serde_json::from_value(i.clone()).ok()).collect();
+            items.retain(|i| &i.course_id != id);
+            items.extend(old_items);
+            // Older exports have no course id on attachments; match those by course name.
+            let belongs = |a: &Value| a["courseId"].as_str().map_or(a["courseName"].as_str() == Some(name.as_str()), |course| course == id);
+            let old_files: Vec<AgentAttachment> = previous["attachments"].as_array().into_iter().flatten().filter(|a| belongs(a)).filter_map(|a| serde_json::from_value(a.clone()).ok()).collect();
+            attachments.retain(|a| &a.course_id != id);
+            attachments.extend(old_files);
+            // The status stays what this export did (skipped, or partial when cancelled inside the course); the previous result is described beside it.
+            let old_entry = previous["coverage"].as_array().and_then(|list| list.iter().find(|c| c["id"].as_str() == Some(id.as_str())).cloned());
+            if let Some(entry) = coverage.iter_mut().find(|c| c["id"].as_str() == Some(id.as_str())).and_then(Value::as_object_mut) {
+                let reason = entry.get("reason").and_then(Value::as_str).unwrap_or("Not read in this export.").to_string();
+                entry.insert("reason".into(), json!(format!("{reason} Its items are kept from the previous export ({}).", previous_at.as_str().unwrap_or("unknown time"))));
+                entry.insert("keptFromPreviousExport".into(), json!(true));
+                entry.insert("previousStatus".into(), old_entry.as_ref().map(|c| c["status"].clone()).unwrap_or(Value::Null));
+                entry.insert("previousAsOf".into(), old_entry.as_ref().and_then(|c| c.get("asOf").cloned()).unwrap_or(previous_at.clone()));
+            }
+        }
+    }
+
+    for item in &items {
         let target = temp
             .join("courses")
             .join(sanitize_filename(&item.course_name))
             .join(sanitize_filename(if item.section_name.is_empty() { "Course content" } else { &item.section_name }))
             .join(format!("{}.md", sanitize_filename(&item.id)));
+        let content = item.assignment_id.as_deref().or_else(|| content_id_of(&item.source_url));
+        let not_needed = content.is_some_and(|content| context.not_needed.iter().any(|(course, id, _)| course == &item.course_id && id == content));
         fs::create_dir_all(target.parent().unwrap_or(&temp)).map_err(|e| e.to_string())?;
-        fs::write(&target, agent_item_markdown(item)).map_err(|e| e.to_string())?;
+        fs::write(&target, agent_item_markdown(item, not_needed)).map_err(|e| e.to_string())?;
     }
 
+    let summary = ManifestSummary {
+        courses: courses.len(),
+        items: items.len(),
+        attachments: attachments.len(),
+        downloaded_files: attachments.iter().filter(|a| a.status == "downloaded").count(),
+    };
     let manifest = AgentManifest {
         schema_version: 1,
-        generated_at: iso_now(),
+        generated_at,
         source: ManifestSource { base_url: base_url.to_string(), mode: "read-only" },
-        courses: courses.iter().map(|c| ManifestCourse { id: c.id.clone(), name: c.name.clone(), url: c.url.clone() }).collect(),
-        items: items.to_vec(),
-        attachments: attachments.to_vec(),
+        courses,
+        items,
+        attachments,
         warnings: warnings.to_vec(),
-        summary: ManifestSummary {
-            courses: courses.len(),
-            items: items.len(),
-            attachments: attachments.len(),
-            downloaded_files: attachments.iter().filter(|a| a.status == "downloaded").count(),
-        },
+        summary,
+        coverage,
+        scope: if context.scope.is_null() { json!("all") } else { context.scope },
+        not_needed_assignments: context.not_needed.iter().map(|(course, id, at)| json!({ "courseId": course, "assignmentId": id, "markedAt": at })).collect(),
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(temp.join("manifest.json"), format!("{json}\n")).map_err(|e| e.to_string())?;
@@ -346,7 +428,7 @@ Tools:
 | `list_files` | Downloadable files in chosen courses, with ids. |
 | `download_files` | Save files to the user's download folder. |
 | `export_course_content` | Write the read-only Markdown export described below. |
-| `list_assignments` / `get_assignment` | Assignment status, due dates, grades, instructions. |
+| `list_assignments` / `get_assignment` | Assignment status, due dates with UTC offset, grades, attempts, instructions, the user's "not needed" marks. |
 | `prepare_submission` | Preview a submission; returns a token. |
 | `submit_assignment` | Upload after the user approved the preview. |
 | `cancel` | Stop running work. |
@@ -361,7 +443,12 @@ Read the manifest at `{manifest}` first; the items it lists are Markdown files b
 - Submitting coursework is the user's decision. Call `prepare_submission`, show the user the assignment, files and comment it returns, and call `submit_assignment` only after the user explicitly approves. Never submit on your own initiative.
 - `submission_disabled` means the user has not allowed agent submissions; tell them it can be turned on in Blackbox under Agent Connections, or that they can submit from the Submissions tab.
 - `authentication_required` means the saved credentials are missing or rejected; ask the user to fix them in Blackbox Settings.
-- `busy` means the app window or another agent is running a workflow; wait and retry.
+- `busy` means the app window or another agent is running a workflow. The answer's `running` says what, how far along and when it should finish; wait `retryAfterSeconds` and retry instead of cancelling.
+- Every listing and export has a `coverage` list. A course whose status is not `complete` was not fully checked, so a missing item there is unknown, not absent.
+- `list_assignments` says whether Blackboard was queried (`refreshed`, `refreshedAt`, per-course `courseStatus`). Pass `refresh: true` with `course_ids` to re-check a course quickly.
+- Assignments with `notNeeded: true` were marked by the user as notices that need no submission. Do not report them as missing or overdue work; `actionRequired` is false for them.
+- Use `publishedAt` and `updatedAt` for when Blackboard posted or changed something; they are null when Blackboard does not show it. Never use the local save time instead.
+- A stopped run lists what it finished in `partial`; resume from there rather than starting over.
 "#,
         manifest = manifest.display(),
         root = export_root.display(),
@@ -411,6 +498,9 @@ mod tests {
             available_at: None,
             due_at: None,
             points: None,
+            published_at: None,
+            updated_at: None,
+            assignment_id: None,
             attachment_ids: vec![],
             content_hash: content_hash(markdown),
         }
@@ -445,7 +535,7 @@ mod tests {
         entry.kind = ContentItemKind::Assignment;
         entry.source_url = "https://example.com/a b#frag".into();
         entry.points = Some("0".into());
-        let (manifest_path, manifest) = write_agent_export(root.path(), "https://example.com", &[course()], &[entry.clone()], &[], &[]).unwrap();
+        let (manifest_path, manifest) = write_agent_export(root.path(), "https://example.com", &[course()], &[entry.clone()], &[], &[], ExportContext::default()).unwrap();
         assert!(manifest_path.exists());
         assert_eq!(manifest.schema_version, 1);
         let parsed: serde_json::Value = serde_json::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
@@ -454,9 +544,41 @@ mod tests {
         assert!(written.contains("source: \"https://example.com/a b#frag\""));
         assert!(written.contains("points: \"0\""));
         // Re-exporting replaces the old export without leaving backups behind.
-        write_agent_export(root.path(), "https://example.com", &[course()], &[], &[], &[]).unwrap();
+        write_agent_export(root.path(), "https://example.com", &[course()], &[], &[], &[], ExportContext::default()).unwrap();
         let leftovers: Vec<_> = fs::read_dir(root.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(leftovers, vec!["agent-export".to_string()]);
+    }
+
+    #[test]
+    fn a_scoped_export_keeps_the_previous_export_of_other_courses() {
+        let root = tempdir().unwrap();
+        let other = Course { id: "c2".into(), name: "Course Two".into(), url: "https://example.test/two".into(), path: "course-two".into() };
+        let mut second = item("other", "Other course item", "Kept text");
+        second.course_id = "c2".into();
+        second.course_name = "Course Two".into();
+        let coverage = vec![json!({ "id": "c1", "name": "Course One", "status": "complete", "reason": "" }), json!({ "id": "c2", "name": "Course Two", "status": "complete", "reason": "" })];
+        write_agent_export(root.path(), "https://example.test", &[course(), other], &[item("one", "First", "Old text"), second.clone()], &[], &[], ExportContext { coverage, ..Default::default() }).unwrap();
+
+        let mut assignment = item("fresh", "Notice", "New text");
+        assignment.kind = ContentItemKind::Assignment;
+        assignment.source_url = "https://example.test/webapps/assignment/uploadAssignment?content_id=_9_1&course_id=c1".into();
+        let context = ExportContext {
+            keep_course_ids: vec!["c2".into()],
+            coverage: vec![json!({ "id": "c1", "name": "Course One", "status": "complete", "reason": "" }), json!({ "id": "c2", "name": "Course Two", "status": "skipped", "reason": "Not requested." })],
+            scope: json!(["c1"]),
+            not_needed: vec![("c1".into(), "_9_1".into(), "2026-12-12T00:00:00.000Z".into())],
+        };
+        let (_, manifest) = write_agent_export(root.path(), "https://example.test", &[course()], &[assignment.clone()], &[], &[], context).unwrap();
+        let titles: Vec<&str> = manifest.items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, vec!["Notice", "Other course item"], "course one is replaced, course two is kept");
+        let kept = manifest.coverage.iter().find(|c| c["id"] == "c2").unwrap();
+        assert_eq!((kept["status"].as_str(), kept["keptFromPreviousExport"].as_bool(), kept["previousStatus"].as_str()), (Some("skipped"), Some(true), Some("complete")));
+        assert_eq!(manifest.scope, json!(["c1"]));
+        assert!(manifest.coverage.iter().all(|c| c["asOf"].is_string()));
+        assert_eq!(manifest.not_needed_assignments.len(), 1);
+        let written = fs::read_to_string(root.path().join("agent-export/courses/Course One/Course Materials").join(format!("{}.md", assignment.id))).unwrap();
+        assert!(written.contains("not_needed: true"));
+        assert!(root.path().join("agent-export/courses/Course Two/Course Materials").join(format!("{}.md", second.id)).exists());
     }
 
     #[test]

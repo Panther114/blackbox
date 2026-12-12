@@ -3097,6 +3097,16 @@ html[data-shell='tauri'] .workspace-status {
   flex: none;
   color: var(--green);
 }
+.composer-closed.is-not-needed .icon {
+  color: var(--ink-muted);
+}
+.composer-closed-action {
+  flex: none;
+  margin-left: auto;
+}
+.detail-mark {
+  margin-left: auto;
+}
 
 .submit-progress {
   display: grid;

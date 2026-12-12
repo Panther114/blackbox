@@ -53,6 +53,7 @@ declare global {
       cancelAutomationRun: () => Promise<{ cancelled: boolean; running: boolean }>;
       clearAutomationDownloads: () => Promise<{ removed: number; directory: string }>;
       scanSubmissions?: (payload?: Record<string, unknown>) => Promise<{ courses: unknown[]; assignments: unknown[]; warnings: string[]; scannedAt: number }>;
+      setAssignmentNotNeeded?: (payload: { courseId: string; contentId: string; title?: string; notNeeded: boolean }) => Promise<{ notNeeded: boolean; notNeededAt: string | null }>;
       submitAssignment?: (payload: { courseId: string; contentId: string; files: string[]; comment?: string; allowNewAttempt?: boolean }) => Promise<Record<string, unknown>>;
       cancelSubmissionScan?: () => Promise<{ cancelled: boolean }>;
       chooseSubmissionFiles?: () => Promise<Array<{ path: string; name: string; size: number }>>;

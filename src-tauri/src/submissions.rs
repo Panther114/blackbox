@@ -122,7 +122,7 @@ pub fn parse_site_date(text: &str) -> Option<i64> {
     static SHORT: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     static CHINESE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let text = squash(text);
-    let long = LONG.get_or_init(|| Regex::new(r"(?i)([A-Za-z]{3,9})\.? (\d{1,2}), (\d{4})(?:\D+?(\d{1,2}):(\d{2})\s*(AM|PM)?)?").unwrap());
+    let long = LONG.get_or_init(|| Regex::new(r"(?i)([A-Za-z]{3,9})\.? (\d{1,2}), (\d{4})(?:\D+?(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?)?").unwrap());
     if let Some(c) = long.captures(&text) {
         if let Some(month) = month_number(&c[1]) {
             let (hour, minute) = match (c.get(4), c.get(5)) {
@@ -132,7 +132,7 @@ pub fn parse_site_date(text: &str) -> Option<i64> {
             return to_millis(c[3].parse().ok()?, month, c[2].parse().ok()?, hour, minute, c.get(6).map(|m| m.as_str()));
         }
     }
-    let short = SHORT.get_or_init(|| Regex::new(r"(?i)(\d{1,2})/(\d{1,2})/(\d{2,4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)?").unwrap());
+    let short = SHORT.get_or_init(|| Regex::new(r"(?i)(\d{1,2})/(\d{1,2})/(\d{2,4})\s+(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?").unwrap());
     if let Some(c) = short.captures(&text) {
         let mut year: i64 = c[3].parse().ok()?;
         if year < 100 {
@@ -148,6 +148,31 @@ pub fn parse_site_date(text: &str) -> Option<i64> {
     None
 }
 
+/// Labels Blackboard puts before the date an item was posted.
+const PUBLISHED_LABELS: &str = r"posted on|date posted|created on|发布时间|发布日期|发布于|张贴时间";
+/// Labels before the date an item was last changed.
+const UPDATED_LABELS: &str = r"last edited|edited on|last modified|modified on|last updated|updated on|修改时间|更新时间|编辑于";
+
+/// The first date in `text` that follows one of the `labels` (a regex alternation), as Unix milliseconds.
+pub fn labeled_date(text: &str, labels: &str) -> Option<i64> {
+    let pattern = Regex::new(&format!(r"(?i)(?:{labels})\s*[:：]?\s*(.{{1,90}})")).ok()?;
+    let found = pattern.captures_iter(text).find_map(|c| parse_site_date(&c[1]));
+    found
+}
+
+/// When Blackboard says an item was posted and last edited, from the item's visible text.
+pub fn posted_dates(text: &str) -> (Option<i64>, Option<i64>) {
+    (labeled_date(text, PUBLISHED_LABELS), labeled_date(text, UPDATED_LABELS))
+}
+
+/// Blackboard China's UTC offset in minutes (China Standard Time).
+pub const SITE_UTC_OFFSET_MINUTES: i64 = SITE_UTC_OFFSET_MS / 60_000;
+
+/// A site time as ISO 8601 with its offset: `2026-12-04T23:59:00+08:00`.
+pub fn site_iso(millis: i64) -> String {
+    crate::timeutil::iso_with_offset(millis, SITE_UTC_OFFSET_MINUTES)
+}
+
 // ---------------------------------------------------------------------------
 // Content lists
 // ---------------------------------------------------------------------------
@@ -158,6 +183,8 @@ pub struct AssignmentLink {
     pub title: String,
     pub url: String,
     pub instructions: String,
+    pub published_at: Option<i64>,
+    pub updated_at: Option<i64>,
 }
 
 /// Upload assignments listed on a content page.
@@ -181,7 +208,8 @@ pub fn parse_assignment_links(html: &str, base: &str) -> Vec<AssignmentLink> {
             .and_then(|li| li.select(&details).next())
             .map(|d| d.select(&authored).next().map(text_of).unwrap_or_else(|| text_of(d)))
             .unwrap_or_default();
-        links.push(AssignmentLink { content_id, title, url: absolute(&href.replace("&amp;", "&"), base), instructions });
+        let (published_at, updated_at) = item.map(|li| posted_dates(&text_of(li))).unwrap_or_default();
+        links.push(AssignmentLink { content_id, title, url: absolute(&href.replace("&amp;", "&"), base), instructions, published_at, updated_at });
     }
     links
 }
@@ -253,6 +281,8 @@ pub struct AssignmentPage {
     pub assignment_files: Vec<String>,
     pub instructions: String,
     pub draft: bool,
+    /// Attempts Blackboard shows as submitted; none when the page is neither the upload nor the review page.
+    pub attempt_count: Option<u32>,
 }
 
 fn is_login_page(html: &str) -> bool {
@@ -322,7 +352,7 @@ pub fn read_assignment_page(html: &str, base: &str) -> AssignmentPage {
     let heading = first_text("#pageTitleText").unwrap_or_default();
     let title = heading.split_once(':').map(|(_, rest)| rest.trim().to_string()).filter(|_| heading.contains(':')).unwrap_or(heading.clone());
 
-    let mut page = AssignmentPage { kind: PageKind::Other(String::new()), title, due: None, due_at: None, points: None, grade: None, attempt_at: None, submitted_files: Vec::new(), assignment_files: Vec::new(), instructions: String::new(), draft: false };
+    let mut page = AssignmentPage { kind: PageKind::Other(String::new()), title, due: None, due_at: None, points: None, grade: None, attempt_at: None, submitted_files: Vec::new(), assignment_files: Vec::new(), instructions: String::new(), draft: false, attempt_count: None };
 
     if let Some(form) = parse_upload_form(html, base) {
         // Upload page: the metadata box holds "Due Date" and "Points Possible".
@@ -339,6 +369,7 @@ pub fn read_assignment_page(html: &str, base: &str) -> AssignmentPage {
         page.instructions = first_text("li#instructions .vtbegenerated, #instructions .vtbegenerated").unwrap_or_default();
         page.assignment_files = document.select(&sel("li#assignmentFiles a, #assignmentFiles a")).map(text_of).filter(|t| !t.is_empty()).collect();
         page.draft = form.fields.iter().any(|(name, value)| name == "attempt_id" && !value.trim().is_empty());
+        page.attempt_count = Some(0);
         page.kind = PageKind::Upload(form);
         return page;
     }
@@ -377,6 +408,9 @@ pub fn read_assignment_page(html: &str, base: &str) -> AssignmentPage {
         page.instructions = first_text("#instructionId .vtbegenerated, #instructionId").unwrap_or_default();
         let new_attempt = Regex::new(r#"(/webapps/assignment/uploadAssignment\?action=newAttempt[^'"\s]*)"#).unwrap();
         let new_attempt_url = new_attempt.captures(html).map(|c| absolute(&c[1].replace("&amp;", "&"), base));
+        // The attempt picker lists every attempt; a page without one shows only the current attempt.
+        let listed = document.select(&sel("select[id*=\"ttempt\"] option, select[name*=\"ttempt\"] option, #attemptsList li, .attemptsList li")).filter(|e| !text_of(*e).is_empty()).count() as u32;
+        page.attempt_count = Some(listed.max(1));
         page.kind = PageKind::Review { new_attempt_url };
         return page;
     }
@@ -481,6 +515,11 @@ pub struct Assignment {
     pub submitted_files: Vec<String>,
     pub assignment_files: Vec<String>,
     pub instructions: String,
+    /// When Blackboard says the assignment was posted and last edited (ISO 8601 with the site's offset); none when it does not show it.
+    pub published_at: Option<String>,
+    pub updated_at: Option<String>,
+    /// Submitted attempts Blackboard shows; none when the page could not be read.
+    pub attempt_count: Option<u32>,
 }
 
 pub fn status_for(page: &AssignmentPage, now: i64) -> (&'static str, bool, bool) {
@@ -537,9 +576,12 @@ pub struct Submissions {
     busy: Mutex<bool>,
 }
 
-struct BusyGuard<'a>(&'a Mutex<bool>, #[allow(dead_code)] Option<std::fs::File>);
+struct BusyGuard<'a>(&'a Mutex<bool>, #[allow(dead_code)] Option<std::fs::File>, Option<PathBuf>);
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
+        if let Some(dir) = &self.2 {
+            crate::activity::end(dir, crate::runlock::SUBMISSIONS_LOCK);
+        }
         *self.0.lock().unwrap() = false;
     }
 }
@@ -563,7 +605,7 @@ impl Submissions {
         *self.busy.lock().unwrap() || self.lock_dir.as_deref().is_some_and(|dir| crate::runlock::is_held(dir, crate::runlock::SUBMISSIONS_LOCK))
     }
 
-    fn begin(&self) -> Result<BusyGuard<'_>, String> {
+    fn begin(&self, operation: &str) -> Result<BusyGuard<'_>, String> {
         let mut busy = self.busy.lock().unwrap();
         if *busy {
             return Err("A submission scan or upload is already running. Try again when it finishes.".into());
@@ -573,7 +615,10 @@ impl Submissions {
             None => None,
         };
         *busy = true;
-        Ok(BusyGuard(&self.busy, lock))
+        if let Some(dir) = &self.lock_dir {
+            crate::activity::begin(dir, crate::runlock::SUBMISSIONS_LOCK, operation);
+        }
+        Ok(BusyGuard(&self.busy, lock, self.lock_dir.clone()))
     }
 
     pub fn cancel(&self) -> Value {
@@ -602,9 +647,11 @@ impl Submissions {
         Err(last)
     }
 
-    /// Scan every course that passes the course filter for upload assignments and their state.
-    pub async fn scan(&self, pipeline: &Pipeline, credentials: &Credentials, blocked: &[BlockedCourse], filter: &str) -> Result<Value, String> {
-        let _guard = self.begin()?;
+    /// Scan every course that passes the course filter (or the courses in `only`) for upload assignments and their state.
+    /// The result's `coverage` lists every course on the account with what happened to it; a cancelled scan
+    /// returns what it finished, with `cancelled: true`.
+    pub async fn scan(&self, pipeline: &Pipeline, credentials: &Credentials, blocked: &[BlockedCourse], filter: &str, only: &[String]) -> Result<Value, String> {
+        let _guard = self.begin("Assignment scan")?;
         let token = CancellationToken::new();
         *self.cancel.lock().unwrap() = token.clone();
         (self.emit)("submissions:scan", json!({ "phase": "login", "completed": 0, "total": 0, "found": 0 }));
@@ -614,17 +661,30 @@ impl Submissions {
         };
         let blocked_ids: HashSet<&str> = blocked.iter().map(|c| c.id.as_str()).collect();
         let pattern = Regex::new(filter.trim()).ok().filter(|_| !filter.trim().is_empty());
-        let courses: Vec<Course> = parse_courses(&portal, client.base_url())
-            .into_iter()
-            .filter(|c| !blocked_ids.contains(c.id.as_str()))
-            .filter(|c| pattern.as_ref().map_or(true, |p| p.is_match(&c.name)))
-            .collect();
+        let mut coverage: Vec<Value> = Vec::new();
+        let mut courses: Vec<Course> = Vec::new();
+        let account = parse_courses(&portal, client.base_url());
+        for course in &account {
+            let skip = |status: &str, reason: &str| json!({ "id": course.id, "name": course.name, "status": status, "reason": reason, "assignments": 0 });
+            if !only.is_empty() && !only.contains(&course.id) {
+                coverage.push(skip("skipped", "Not requested."));
+            } else if blocked_ids.contains(course.id.as_str()) {
+                coverage.push(skip("blocked", "Blocked in Blackbox Settings."));
+            } else if only.is_empty() && !pattern.as_ref().map_or(true, |p| p.is_match(&course.name)) {
+                coverage.push(skip("skipped", "Excluded by the course filter in Blackbox Settings."));
+            } else {
+                courses.push(course.clone());
+            }
+        }
+        for id in only.iter().filter(|id| !account.iter().any(|c| &c.id == *id)) {
+            coverage.push(json!({ "id": id, "name": Value::Null, "status": "skipped", "reason": "Not a course on this account.", "assignments": 0 }));
+        }
         let total = courses.len();
         (self.emit)("submissions:scan", json!({ "phase": "courses", "completed": 0, "total": total, "found": 0 }));
 
         let completed = Arc::new(Mutex::new((0usize, 0usize)));
         let now = now_millis();
-        let results: Vec<(Vec<Assignment>, Vec<String>)> = stream::iter(courses.iter().cloned())
+        let results: Vec<(Course, CourseScan)> = stream::iter(courses.iter().cloned())
             .map(|course| {
                 let (client, token, completed, emit) = (client.clone(), token.clone(), completed.clone(), self.emit.clone());
                 async move {
@@ -632,31 +692,36 @@ impl Submissions {
                     let (done, found) = {
                         let mut state = completed.lock().unwrap();
                         state.0 += 1;
-                        state.1 += result.0.len();
+                        state.1 += result.assignments.len();
                         *state
                     };
                     emit("submissions:scan", json!({ "phase": "courses", "completed": done, "total": total, "found": found, "currentCourse": course.name }));
-                    result
+                    (course, result)
                 }
             })
             .buffer_unordered(COURSE_CONCURRENCY)
             .collect()
             .await;
-        if token.is_cancelled() {
-            return Err("Cancelled.".into());
-        }
+        let cancelled = token.is_cancelled();
         let mut assignments = Vec::new();
         let mut warnings = Vec::new();
-        for (found, problems) in results {
-            assignments.extend(found);
-            warnings.extend(problems);
+        let fetched_at = crate::timeutil::iso_from_millis(now_millis());
+        for (course, scan) in results {
+            coverage.push(json!({
+                "id": course.id, "name": course.name, "status": scan.status, "reason": scan.reason, "assignments": scan.assignments.len(),
+                "contentAreas": scan.content_areas, "pagesRead": scan.pages_read, "pagesFailed": scan.pages_failed, "fetchedAt": fetched_at,
+            }));
+            assignments.extend(scan.assignments);
+            warnings.extend(scan.warnings);
         }
         // Keep course order, then due date (soonest first) inside each course.
-        let order: Vec<&str> = courses.iter().map(|c| c.id.as_str()).collect();
-        assignments.sort_by_key(|a| (order.iter().position(|id| *id == a.course_id).unwrap_or(usize::MAX), a.due_at.unwrap_or(i64::MAX)));
+        let order: Vec<&str> = account.iter().map(|c| c.id.as_str()).collect();
+        let position = |id: &str| order.iter().position(|o| *o == id).unwrap_or(usize::MAX);
+        assignments.sort_by_key(|a| (position(&a.course_id), a.due_at.unwrap_or(i64::MAX)));
+        coverage.sort_by_key(|c| position(c["id"].as_str().unwrap_or("")));
         *self.client.lock().await = Some(client);
         (self.emit)("submissions:scan", json!({ "phase": "done", "completed": total, "total": total, "found": assignments.len() }));
-        Ok(json!({ "courses": courses, "assignments": assignments, "warnings": warnings, "scannedAt": now }))
+        Ok(json!({ "courses": courses, "assignments": assignments, "warnings": warnings, "scannedAt": now, "coverage": coverage, "cancelled": cancelled }))
     }
 
     /// A signed-in client: the one from the last scan, or a fresh sign-in.
@@ -709,7 +774,7 @@ impl Submissions {
         let dry_run = request.get("dryRun").and_then(Value::as_bool).unwrap_or(false);
         let allow_new_attempt = request.get("allowNewAttempt").and_then(Value::as_bool).unwrap_or(false);
 
-        let _guard = self.begin()?;
+        let _guard = self.begin("Assignment submission")?;
         // Read the files first: nothing is sent if one of them is unusable.
         let files = read_local_files(&paths, None)?;
         self.step("connect", json!({}));
@@ -830,30 +895,62 @@ impl Submissions {
     }
 }
 
+/// One course's part of an assignment scan.
+pub struct CourseScan {
+    pub assignments: Vec<Assignment>,
+    pub warnings: Vec<String>,
+    /// complete | partial | failed | skipped
+    pub status: &'static str,
+    pub reason: String,
+    pub content_areas: usize,
+    pub pages_read: usize,
+    pub pages_failed: usize,
+}
+
+fn iso(millis: Option<i64>) -> Option<String> {
+    millis.map(site_iso)
+}
+
 /// Walk one course's content areas for upload assignments and read each one's page.
-async fn scan_course(client: &BbClient, course: &Course, token: &CancellationToken, now: i64) -> (Vec<Assignment>, Vec<String>) {
+async fn scan_course(client: &BbClient, course: &Course, token: &CancellationToken, now: i64) -> CourseScan {
     let base = client.base_url().to_string();
-    let mut warnings = Vec::new();
+    let mut scan = CourseScan { assignments: Vec::new(), warnings: Vec::new(), status: "complete", reason: String::new(), content_areas: 0, pages_read: 0, pages_failed: 0 };
+    if token.is_cancelled() {
+        scan.status = "skipped";
+        scan.reason = "Cancelled before this course was scanned.".into();
+        return scan;
+    }
     let course_html = match Submissions::fetch(client, &course.url).await {
         Ok((_, html)) => html,
-        Err(error) => return (Vec::new(), vec![format!("Could not open {}: {error}", course.name)]),
+        Err(error) => {
+            scan.status = "failed";
+            scan.reason = format!("The course page could not be opened: {error}");
+            scan.warnings.push(format!("Could not open {}: {error}", course.name));
+            return scan;
+        }
     };
     let mut links: Vec<(AssignmentLink, String)> = Vec::new();
     let mut seen_ids = HashSet::new();
-    for (area, url) in parse_content_areas(&course_html, &base) {
+    let areas = parse_content_areas(&course_html, &base);
+    scan.content_areas = areas.len();
+    for (area, url) in areas {
         let mut visited = HashSet::from([url.clone()]);
         let mut stack = vec![(url, vec![area.clone()], 0usize)];
         while let Some((page_url, path, depth)) = stack.pop() {
             if token.is_cancelled() {
-                return (Vec::new(), warnings);
+                scan.status = "partial";
+                scan.reason = "Cancelled while this course was being scanned.".into();
+                return scan;
             }
             let html = match Submissions::fetch(client, &page_url).await {
                 Ok((_, html)) => html,
                 Err(_) => {
-                    warnings.push(format!("Could not open {} / {}", course.name, path.join(" / ")));
+                    scan.pages_failed += 1;
+                    scan.warnings.push(format!("Could not open {} / {}", course.name, path.join(" / ")));
                     continue;
                 }
             };
+            scan.pages_read += 1;
             for link in parse_assignment_links(&html, &base) {
                 if seen_ids.insert(link.content_id.clone()) {
                     links.push((link, path.join(" / ")));
@@ -873,7 +970,7 @@ async fn scan_course(client: &BbClient, course: &Course, token: &CancellationTok
     }
 
     let course_id = crate::parse::extract_course_id(&course.url);
-    let assignments: Vec<Option<Assignment>> = stream::iter(links)
+    let read: Vec<Option<(Assignment, bool)>> = stream::iter(links)
         .map(|(link, section)| {
             let (client, base, course, course_id) = (client.clone(), base.clone(), course.clone(), course_id.clone());
             async move {
@@ -882,37 +979,60 @@ async fn scan_course(client: &BbClient, course: &Course, token: &CancellationTok
                 }
                 let course_of_link = query_value(&link.url, "course_id").unwrap_or(course_id);
                 let url = assignment_url(&base, &course_of_link, &link.content_id);
-                let page = match Submissions::fetch(&client, &url).await {
-                    Ok((_, html)) => read_assignment_page(&html, &base),
-                    Err(error) => AssignmentPage { kind: PageKind::Other(error), title: link.title.clone(), due: None, due_at: None, points: None, grade: None, attempt_at: None, submitted_files: Vec::new(), assignment_files: Vec::new(), instructions: String::new(), draft: false },
+                let (page, opened) = match Submissions::fetch(&client, &url).await {
+                    Ok((_, html)) => (read_assignment_page(&html, &base), true),
+                    Err(error) => (AssignmentPage { kind: PageKind::Other(error), title: link.title.clone(), due: None, due_at: None, points: None, grade: None, attempt_at: None, submitted_files: Vec::new(), assignment_files: Vec::new(), instructions: String::new(), draft: false, attempt_count: None }, false),
                 };
                 let (status, can_submit, new_attempt) = status_for(&page, now);
                 let instructions = [&page.instructions, &link.instructions].into_iter().find(|text| !text.is_empty() && !lists_only_files(text)).cloned().unwrap_or_default();
-                Some(Assignment {
-                    id: link.content_id.clone(),
-                    course_id: course_of_link,
-                    course_name: course.name.clone(),
-                    section,
-                    title: link.title.clone(),
-                    url,
-                    status: status.into(),
-                    can_submit,
-                    new_attempt,
-                    due: page.due,
-                    due_at: page.due_at,
-                    points: page.points,
-                    grade: page.grade,
-                    attempt_at: page.attempt_at,
-                    submitted_files: page.submitted_files,
-                    assignment_files: page.assignment_files,
-                    instructions: instructions.chars().take(1200).collect(),
-                })
+                Some((
+                    Assignment {
+                        id: link.content_id.clone(),
+                        course_id: course_of_link,
+                        course_name: course.name.clone(),
+                        section,
+                        title: link.title.clone(),
+                        url,
+                        status: status.into(),
+                        can_submit,
+                        new_attempt,
+                        due: page.due,
+                        due_at: page.due_at,
+                        points: page.points,
+                        grade: page.grade,
+                        attempt_at: page.attempt_at,
+                        submitted_files: page.submitted_files,
+                        assignment_files: page.assignment_files,
+                        instructions: instructions.chars().take(1200).collect(),
+                        published_at: iso(link.published_at),
+                        updated_at: iso(link.updated_at),
+                        attempt_count: page.attempt_count,
+                    },
+                    opened,
+                ))
             }
         })
         .buffer_unordered(PAGE_CONCURRENCY)
         .collect()
         .await;
-    (assignments.into_iter().flatten().collect(), warnings)
+    for (assignment, opened) in read.into_iter().flatten() {
+        if !opened {
+            scan.pages_failed += 1;
+            scan.warnings.push(format!("Could not open the assignment {} in {}", assignment.title, course.name));
+        }
+        scan.assignments.push(assignment);
+    }
+    if token.is_cancelled() {
+        scan.status = "partial";
+        scan.reason = "Cancelled while this course was being scanned.".into();
+    } else if scan.content_areas == 0 {
+        scan.status = "partial";
+        scan.reason = "No content areas were found in the course menu, so no assignment pages were checked.".into();
+    } else if scan.pages_failed > 0 {
+        scan.status = "partial";
+        scan.reason = format!("{} page(s) could not be opened; assignments on them may be missing.", scan.pages_failed);
+    }
+    scan
 }
 
 /// Paths picked in the file dialog, with their sizes for the UI.
@@ -969,6 +1089,17 @@ mod tests {
         assert_eq!(parse_site_date("12/2/26 9:34 AM"), Some(1_796_175_240_000));
         assert_eq!(parse_site_date("2026年12月4日 星期五 下午11:59"), Some(1_796_399_940_000));
         assert_eq!(parse_site_date("no date"), None);
+        // Announcements write seconds: "8:12:45 PM" is still the evening.
+        assert_eq!(parse_site_date("Friday, December 4, 2026 11:59:30 PM CST"), Some(1_796_399_940_000));
+    }
+
+    #[test]
+    fn finds_posted_and_edited_dates_next_to_their_labels() {
+        let (posted, edited) = posted_dates("Posted on: Thursday, December 3, 2026 8:00:00 AM CST Last edited: December 4, 2026 9:30 AM Posted by: Ms. Li");
+        assert_eq!(posted.map(site_iso).as_deref(), Some("2026-12-03T08:00:00+08:00"));
+        assert_eq!(edited.map(site_iso).as_deref(), Some("2026-12-04T09:30:00+08:00"));
+        assert_eq!(posted_dates("Due date: December 4, 2026 11:59 PM"), (None, None));
+        assert_eq!(posted_dates("发布时间: 2026年12月3日 上午8:00").0.map(site_iso).as_deref(), Some("2026-12-03T08:00:00+08:00"));
     }
 
     #[test]
@@ -1021,6 +1152,8 @@ mod tests {
         assert_eq!(page.assignment_files, vec!["AP Summer HW.docx"]);
         assert_eq!(page.kind, PageKind::Review { new_attempt_url: Some("https://bb/webapps/assignment/uploadAssignment?action=newAttempt&course_id=_7986_1&content_id=_241208_1".into()) });
         assert_eq!(status_for(&page, 0), ("graded", true, true));
+        assert_eq!(page.attempt_count, Some(1));
+        assert_eq!(read_assignment_page(UPLOAD, "https://bb").attempt_count, Some(0));
         let ungraded = read_assignment_page(&REVIEW.replace("value=\"10\"", "value=\"-\"").replace("Start New", "OK").replace("action=newAttempt", "x"), "https://bb");
         assert_eq!(status_for(&ungraded, 0), ("submitted", false, false));
     }
@@ -1032,6 +1165,7 @@ mod tests {
         let links = parse_assignment_links(list, "https://bb");
         assert_eq!(links.len(), 1);
         assert_eq!((links[0].content_id.as_str(), links[0].title.as_str(), links[0].instructions.as_str()), ("_258077_1", "Completed USPS Essay", "Print a copy."));
+        assert_eq!(links[0].published_at, None);
         let menu = r#"<div id="courseMenuPalette_contents"><ul><li><a href="/webapps/blackboard/content/launchLink.jsp?x"><span title="Home Page">Home</span></a></li><li><a href="/webapps/blackboard/content/listContent.jsp?course_id=_7986_1&content_id=_240175_1&mode=reset"><span title="Content">Content</span></a></li></ul></div>"#;
         assert_eq!(parse_content_areas(menu, "https://bb"), vec![("Content".to_string(), "https://bb/webapps/blackboard/content/listContent.jsp?course_id=_7986_1&content_id=_240175_1&mode=reset".to_string())]);
     }
@@ -1107,10 +1241,22 @@ mod tests {
         let credentials = Credentials { username: "G1".into(), password: "pw".into(), visible_browser: false };
         let submissions = Submissions::new(emit);
 
-        let scan = submissions.scan(&pipeline, &credentials, &[], "").await.unwrap();
+        let scan = submissions.scan(&pipeline, &credentials, &[], "", &[]).await.unwrap();
         let assignments = scan["assignments"].as_array().unwrap();
         assert_eq!(assignments.len(), 1);
         assert_eq!((assignments[0]["id"].as_str(), assignments[0]["courseId"].as_str(), assignments[0]["canSubmit"].as_bool()), (Some("_9_1"), Some("_7_1"), Some(true)));
+        assert_eq!(assignments[0]["attemptCount"], 0);
+        assert_eq!(scan["coverage"][0]["status"], "complete", "{}", scan["coverage"]);
+        assert_eq!(scan["coverage"][0]["assignments"], 1);
+        assert_eq!(scan["cancelled"], false);
+
+        // A scoped scan reports the other courses and unknown ids instead of leaving them out.
+        let scoped = submissions.scan(&pipeline, &credentials, &[], "", &["_8_1".into()]).await.unwrap();
+        assert!(scoped["assignments"].as_array().unwrap().is_empty());
+        let statuses: Vec<(&str, &str)> = scoped["coverage"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["status"].as_str().unwrap())).collect();
+        assert_eq!(statuses, vec![("_7_1", "skipped"), ("_8_1", "skipped")]);
+        let blocked = submissions.scan(&pipeline, &credentials, &[BlockedCourse { id: "_7_1".into(), name: "AP English".into() }], "", &[]).await.unwrap();
+        assert_eq!(blocked["coverage"][0]["status"], "blocked");
 
         let file = data.path().join("Essay 论文.docx");
         std::fs::write(&file, b"essay-bytes").unwrap();

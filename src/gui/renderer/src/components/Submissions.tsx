@@ -21,12 +21,15 @@ export type Assignment = {
   submittedFiles: string[];
   assignmentFiles: string[];
   instructions: string;
+  /** Marked by the user as a notice that needs no submission; kept out of To do and Past due. */
+  notNeeded?: boolean;
+  notNeededAt?: string | null;
 };
 type PickedFile = { path: string; name: string; size: number };
 type ScanProgress = { phase: 'login' | 'courses' | 'done'; completed: number; total: number; found: number; currentCourse?: string };
 type SubmitStep = 'connect' | 'attempt' | 'upload' | 'verify' | 'done' | 'failed';
 type SubmitResult = { ok: boolean; verified: boolean; message: string; status?: Assignment['status']; attemptAt?: string | null; submittedFiles?: string[]; canSubmit?: boolean; newAttempt?: boolean };
-type Filter = 'todo' | 'pastdue' | 'submitted' | 'graded' | 'all';
+type Filter = 'todo' | 'pastdue' | 'submitted' | 'graded' | 'notneeded' | 'all';
 
 const DEMO = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('demo') === '1';
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -46,6 +49,11 @@ const STATUS: Record<Assignment['status'], { label: string; tone: string; icon: 
   graded: { label: 'Graded', tone: 'is-graded', icon: 'check-circle' },
   unavailable: { label: 'Closed', tone: 'is-closed', icon: 'lock' },
 };
+
+const NOT_NEEDED = { label: 'Not needed', tone: 'is-skipped', icon: 'eye-off' as IconName };
+const statusMeta = (assignment: Assignment) => (assignment.notNeeded ? NOT_NEEDED : STATUS[assignment.status]);
+/** Only work still to hand in can be marked as not needed. */
+const canMarkNotNeeded = (assignment: Assignment) => assignment.status === 'open' || assignment.status === 'draft' || assignment.status === 'overdue';
 
 const relative = new Intl.RelativeTimeFormat('en', { numeric: 'auto' });
 function relativeDue(dueAt: number | null | undefined, now: number): string {
@@ -70,8 +78,9 @@ const formatBytes = (bytes: number): string => {
 
 function matchesFilter(assignment: Assignment, filter: Filter): boolean {
   if (filter === 'all') return true;
-  if (filter === 'todo') return assignment.status === 'open' || assignment.status === 'draft';
-  if (filter === 'pastdue') return assignment.status === 'overdue';
+  if (filter === 'notneeded') return Boolean(assignment.notNeeded);
+  if (filter === 'todo') return !assignment.notNeeded && (assignment.status === 'open' || assignment.status === 'draft');
+  if (filter === 'pastdue') return !assignment.notNeeded && assignment.status === 'overdue';
   return assignment.status === filter;
 }
 
@@ -104,7 +113,8 @@ export function useSubmissions() {
   const [comment, setComment] = useState('');
   const [step, setStep] = useState<SubmitStep | null>(null);
   const [result, setResult] = useState<SubmitResult | null>(null);
-  const cancelled = useRef(false);
+  /** Each scan gets a number; cancelling or starting another makes an older scan's answer stale. */
+  const scanRun = useRef(0);
 
   useEffect(() => {
     if (!error) return undefined;
@@ -130,7 +140,8 @@ export function useSubmissions() {
   }, []);
 
   const scan = useCallback(async () => {
-    cancelled.current = false;
+    const run = ++scanRun.current;
+    const stale = () => run !== scanRun.current;
     setError('');
     setPhase('scanning');
     setProgress({ phase: 'login', completed: 0, total: 0, found: 0 });
@@ -147,27 +158,28 @@ export function useSubmissions() {
         found = DEMO_ASSIGNMENTS;
         courses = names.length;
       } else {
-        const response = await bridgeCall<{ assignments: Assignment[]; courses: unknown[] }>('scanSubmissions', {});
+        const response = await bridgeCall<{ assignments: Assignment[]; courses: unknown[]; cancelled?: boolean }>('scanSubmissions', {});
+        if (response.cancelled) return;
         found = response.assignments;
         courses = response.courses.length;
       }
-      if (cancelled.current) return;
+      if (stale()) return;
       setAssignments(found);
       setCourseCount(courses);
       setScannedAt(Date.now());
       setPhase('list');
       setSelectedId(previous => (previous && found.some(a => a.id === previous) ? previous : null));
     } catch (problem) {
-      if (cancelled.current) return;
+      if (stale()) return;
       setError(toGuiErrorMessage(problem));
       setPhase(assignments.length ? 'list' : 'ready');
     } finally {
-      setProgress(null);
+      if (!stale()) setProgress(null);
     }
   }, [assignments.length]);
 
   const cancelScan = useCallback(async () => {
-    cancelled.current = true;
+    scanRun.current += 1;
     setPhase(assignments.length ? 'list' : 'ready');
     setProgress(null);
     if (!DEMO && window.blackboxGui) await bridgeCall('cancelSubmissionScan').catch(() => undefined);
@@ -214,7 +226,17 @@ export function useSubmissions() {
     }
   }, [files, comment]);
 
-  return { phase, progress, assignments, courseCount, setCourseCount, scannedAt, setScannedAt, error, setError, selectedId, select, files, comment, setComment, step, result, setResult, scan, cancelScan, chooseFiles, removeFile, submit, setFiles, setAssignments, setPhase, setStep };
+  const setNotNeeded = useCallback(async (assignment: Assignment, notNeeded: boolean) => {
+    setError('');
+    try {
+      let mark: { notNeeded: boolean; notNeededAt: string | null };
+      if (DEMO || !window.blackboxGui) mark = { notNeeded, notNeededAt: notNeeded ? new Date().toISOString() : null };
+      else mark = await bridgeCall('setAssignmentNotNeeded', { courseId: assignment.courseId, contentId: assignment.id, title: assignment.title, notNeeded });
+      setAssignments(previous => previous.map(a => a.id === assignment.id && a.courseId === assignment.courseId ? { ...a, notNeeded: mark.notNeeded, notNeededAt: mark.notNeededAt } : a));
+    } catch (problem) { setError(toGuiErrorMessage(problem)); }
+  }, []);
+
+  return { phase, progress, assignments, courseCount, setCourseCount, scannedAt, setScannedAt, error, setError, selectedId, select, files, comment, setComment, step, result, setResult, scan, cancelScan, chooseFiles, removeFile, submit, setNotNeeded, setFiles, setAssignments, setPhase, setStep };
 }
 
 export type SubmissionsState = ReturnType<typeof useSubmissions>;
@@ -233,6 +255,11 @@ export function useSubmissionsDemo(state: SubmissionsState, screen: string | nul
       const open = DEMO_ASSIGNMENTS.find(a => a.status === 'open')!;
       if (screen === 'submissions-list') { state.select(open.id); state.setFiles([{ path: 'C:\\demo\\Essay final draft.docx', name: 'Essay final draft.docx', size: 48_211 }]); state.setComment('Printed copy will be handed in tomorrow.'); }
       if (screen === 'submissions-graded') state.select(DEMO_ASSIGNMENTS.find(a => a.status === 'graded')!.id);
+      if (screen === 'submissions-notneeded') {
+        const notice = DEMO_ASSIGNMENTS.find(a => a.status === 'overdue')!;
+        state.setAssignments(DEMO_ASSIGNMENTS.map(a => a.id === notice.id ? { ...a, notNeeded: true, notNeededAt: new Date(Date.now() - 86_400_000).toISOString() } : a));
+        state.select(notice.id);
+      }
       if (screen === 'submissions-uploading') { state.select(open.id); state.setFiles([{ path: 'C:\\demo\\Essay final draft.docx', name: 'Essay final draft.docx', size: 48_211 }]); state.setStep('upload'); }
       if (screen === 'submissions-done') {
         state.select(open.id);
@@ -293,6 +320,7 @@ function AssignmentBoard({ state, errorBanner }: { state: SubmissionsState; erro
     pastdue: assignments.filter(a => matchesFilter(a, 'pastdue')).length,
     submitted: assignments.filter(a => a.status === 'submitted').length,
     graded: assignments.filter(a => a.status === 'graded').length,
+    notneeded: assignments.filter(a => a.notNeeded).length,
     all: assignments.length,
   }), [assignments]);
   const [filter, setFilter] = useState<Filter>(() => (counts.todo > 0 ? 'todo' : 'all'));
@@ -333,6 +361,7 @@ function AssignmentBoard({ state, errorBanner }: { state: SubmissionsState; erro
     { id: 'pastdue', label: 'Past due' },
     { id: 'submitted', label: 'Submitted' },
     { id: 'graded', label: 'Graded' },
+    { id: 'notneeded', label: 'Not needed' },
     { id: 'all', label: 'All' },
   ];
   return (
@@ -359,7 +388,7 @@ function AssignmentBoard({ state, errorBanner }: { state: SubmissionsState; erro
         <div className="submissions-split">
           <div className="assignment-list" role="listbox" aria-label="Assignments" ref={listRef} onKeyDown={onListKey} data-testid="assignment-list">
             {visible.map(assignment => {
-              const meta = STATUS[assignment.status];
+              const meta = statusMeta(assignment);
               const isSelected = assignment.id === state.selectedId;
               const dueSoon = assignment.status === 'open' && assignment.dueAt && assignment.dueAt - now < 36 * 3600_000;
               return (
@@ -370,13 +399,15 @@ function AssignmentBoard({ state, errorBanner }: { state: SubmissionsState; erro
                     <span className="assignment-sub">{shortCourseName(assignment.courseName)}{assignment.section ? ` · ${assignment.section}` : ''}</span>
                   </span>
                   <span className="assignment-when">
-                    <span className={`when-primary ${dueSoon ? 'is-soon' : ''}`}>{assignment.status === 'graded' && assignment.grade ? `${assignment.grade}${assignment.points ? ` / ${assignment.points}` : ''}` : assignment.status === 'submitted' ? 'Submitted' : relativeDue(assignment.dueAt, now)}</span>
+                    <span className={`when-primary ${dueSoon && !assignment.notNeeded ? 'is-soon' : ''}`}>{assignment.notNeeded ? 'Not needed' : assignment.status === 'graded' && assignment.grade ? `${assignment.grade}${assignment.points ? ` / ${assignment.points}` : ''}` : assignment.status === 'submitted' ? 'Submitted' : relativeDue(assignment.dueAt, now)}</span>
                     <span className="when-secondary">{assignment.dueAt ? new Date(assignment.dueAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—'}</span>
                   </span>
                 </button>
               );
             })}
-            {visible.length === 0 && <div className="empty-state"><Icon name={filter === 'todo' ? 'check-circle' : 'search-x'} size={23} /><strong>{filter === 'todo' && !query && course === 'all' ? 'Nothing left to hand in' : 'No assignments match'}</strong><span>{filter === 'todo' && !query && course === 'all' ? 'Every open assignment has been submitted.' : 'Change the filter, course or search.'}</span></div>}
+            {visible.length === 0 && (filter === 'notneeded' && !query && course === 'all'
+              ? <div className="empty-state"><Icon name="eye-off" size={23} /><strong>No assignments marked as not needed</strong><span>Mark a notice that needs no submission from its detail pane.</span></div>
+              : <div className="empty-state"><Icon name={filter === 'todo' ? 'check-circle' : 'search-x'} size={23} /><strong>{filter === 'todo' && !query && course === 'all' ? 'Nothing left to hand in' : 'No assignments match'}</strong><span>{filter === 'todo' && !query && course === 'all' ? 'Every open assignment has been submitted.' : 'Change the filter, course or search.'}</span></div>)}
           </div>
           {selected ? <AssignmentDetail key={`${selected.courseId}:${selected.id}`} assignment={selected} state={state} now={now} /> : <aside className="assignment-detail is-empty"><div className="empty-state"><Icon name="submit" size={23} /><strong>No assignment selected</strong><span>Choose an assignment from the list.</span></div></aside>}
         </div>
@@ -386,12 +417,12 @@ function AssignmentBoard({ state, errorBanner }: { state: SubmissionsState; erro
 }
 
 function AssignmentDetail({ assignment, state, now }: { assignment: Assignment; state: SubmissionsState; now: number }) {
-  const meta = STATUS[assignment.status];
+  const meta = statusMeta(assignment);
   const [confirming, setConfirming] = useState(false);
   const busy = Boolean(state.step && state.step !== 'done' && state.step !== 'failed');
   const totalBytes = state.files.reduce((sum, f) => sum + f.size, 0);
   const facts: Array<{ label: string; value: string; icon: IconName; tone?: string }> = [
-    { label: 'Due', value: assignment.dueAt ? `${absoluteDue(assignment)} · ${relativeDue(assignment.dueAt, now)}` : absoluteDue(assignment), icon: 'calendar', tone: assignment.status === 'overdue' ? 'is-late' : undefined },
+    { label: 'Due', value: assignment.dueAt ? `${absoluteDue(assignment)} · ${relativeDue(assignment.dueAt, now)}` : absoluteDue(assignment), icon: 'calendar', tone: assignment.status === 'overdue' && !assignment.notNeeded ? 'is-late' : undefined },
     { label: 'Points', value: assignment.points || '—', icon: 'gauge' },
     { label: 'Grade', value: assignment.grade ? `${assignment.grade}${assignment.points ? ` / ${assignment.points}` : ''}` : assignment.status === 'submitted' ? 'Not graded yet' : '—', icon: 'check-square' },
     { label: 'Last attempt', value: assignment.attemptAt || 'None', icon: 'clock' },
@@ -403,7 +434,11 @@ function AssignmentDetail({ assignment, state, now }: { assignment: Assignment; 
         <header className="detail-head">
           <span className="detail-course">{shortCourseName(assignment.courseName)}</span>
           <h3>{assignment.title}</h3>
-          <div className="detail-tags"><span className={`status-pill ${meta.tone}`}><Icon name={meta.icon} size={13} />{meta.label}</span>{assignment.section && <span className="detail-section">{assignment.section}</span>}</div>
+          <div className="detail-tags">
+            <span className={`status-pill ${meta.tone}`}><Icon name={meta.icon} size={13} />{meta.label}</span>
+            {assignment.section && <span className="detail-section">{assignment.section}</span>}
+            {canMarkNotNeeded(assignment) && !assignment.notNeeded && !busy && <Action className="btn-ghost btn-compact detail-mark" data-testid="submission-not-needed" title="Mark as a notice that needs no submission. It leaves To do and Past due, and agents stop treating it as missing work." onClick={() => void state.setNotNeeded(assignment, true)}><Icon name="eye-off" size={13} /> Not needed</Action>}
+          </div>
         </header>
         <dl className="detail-facts">
           {facts.map(fact => <div key={fact.label} className={fact.tone || ''}><dt><Icon name={fact.icon} size={13} />{fact.label}</dt><dd>{fact.value}</dd></div>)}
@@ -416,7 +451,14 @@ function AssignmentDetail({ assignment, state, now }: { assignment: Assignment; 
       {state.step && state.step !== 'failed' && state.step !== 'done' && <SubmitProgress step={state.step} newAttempt={assignment.newAttempt} />}
       {state.result && !busy && <SubmitOutcome result={state.result} onDismiss={() => { state.setResult(null); state.setStep(null); }} />}
 
-      {assignment.canSubmit && !busy && !(state.result?.ok) && (
+      {assignment.notNeeded && !busy && (
+        <div className="composer composer-closed is-not-needed" data-testid="submission-not-needed-note">
+          <Icon name="eye-off" size={15} />
+          <span>Marked as not needed{assignment.notNeededAt ? ` on ${new Date(assignment.notNeededAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''}. Hidden from To do and Past due; agents treat it as a notice.</span>
+          <Action className="btn-secondary btn-compact composer-closed-action" data-testid="submission-restore" onClick={() => void state.setNotNeeded(assignment, false)}><Icon name="refresh" size={13} /> Restore</Action>
+        </div>
+      )}
+      {assignment.canSubmit && !assignment.notNeeded && !busy && !(state.result?.ok) && (
         <div className="composer" data-testid="submission-composer">
           {assignment.newAttempt && <p className="composer-note"><Icon name="info" size={13} /> Blackboard allows another attempt. Submitting adds a new attempt; earlier ones are kept.</p>}
           {assignment.status === 'overdue' && <p className="composer-note is-late"><Icon name="warning" size={13} /> The due date has passed. Blackboard still accepts the upload, marked as late.</p>}
@@ -435,7 +477,7 @@ function AssignmentDetail({ assignment, state, now }: { assignment: Assignment; 
           </div>
         </div>
       )}
-      {!assignment.canSubmit && !state.result && <div className="composer composer-closed"><Icon name={assignment.status === 'unavailable' ? 'lock' : 'check-circle'} size={15} /><span>{assignment.status === 'unavailable' ? 'Blackboard is not accepting submissions for this assignment.' : 'Submitted. Blackboard allows no further attempts.'}</span></div>}
+      {!assignment.canSubmit && !assignment.notNeeded && !state.result && <div className="composer composer-closed"><Icon name={assignment.status === 'unavailable' ? 'lock' : 'check-circle'} size={15} /><span>{assignment.status === 'unavailable' ? 'Blackboard is not accepting submissions for this assignment.' : 'Submitted. Blackboard allows no further attempts.'}</span></div>}
 
       {confirming && (
         <div className="modal-overlay" role="dialog" aria-modal="true" data-testid="submission-confirm" onClick={() => setConfirming(false)}>

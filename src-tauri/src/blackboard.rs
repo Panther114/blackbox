@@ -311,7 +311,7 @@ pub mod mock {
                     (_, p) if p.starts_with("/bbcswebdav/") && signed_in => {
                         let (mime, name, data): (&str, &str, &[u8]) = if p.contains("xid-1") { ("application/pdf", "Lecture.pdf", b"%PDF-lecture") } else { ("application/vnd.openxmlformats-officedocument.presentationml.presentation", "Slides.pptx", b"pptx-bytes") };
                         let _ = name;
-                        (200, mime, data.to_vec(), vec![header("Content-Disposition", &format!("attachment; filename=\"{name}\""))])
+                        (200, mime, data.to_vec(), vec![header("Content-Disposition", &format!("attachment; filename=\"{name}\"")), header("Last-Modified", "Wed, 02 Dec 2026 01:30:00 GMT")])
                     }
                     _ => (if signed_in { 404 } else { 302 }, "text/html", vec![], if signed_in { vec![] } else { vec![header("Location", "/webapps/login/")] }),
                 };

@@ -34,6 +34,9 @@ pub struct DiscoveredFile {
     pub mime_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_type: Option<String>,
+    /// When Blackboard last changed the file (`Last-Modified`), ISO 8601 UTC; never the local save time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
     #[serde(default = "pending")]
     pub status: String,
 }
@@ -88,6 +91,14 @@ pub struct ContentItem {
     pub due_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub points: Option<String>,
+    /// When Blackboard says the item was posted and last edited (ISO 8601 with offset); null when it does not show it.
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    /// The Blackboard content id of the upload assignment this item links to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment_id: Option<String>,
     pub attachment_ids: Vec<String>,
     pub content_hash: String,
 }
@@ -98,6 +109,8 @@ pub struct AgentAttachment {
     pub id: String,
     pub name: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub course_id: String,
     pub course_name: String,
     pub section_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +121,11 @@ pub struct AgentAttachment {
     pub size: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
+    /// When Blackboard last changed the file (`Last-Modified`), ISO 8601 UTC; null when unknown. Blackboard does not show a posting date for files.
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
     /// pending | downloaded | skipped | failed
     pub status: String,
 }

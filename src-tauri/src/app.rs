@@ -296,11 +296,26 @@ impl Core {
             }
 
             "scanSubmissions" => {
-                let credentials = self.credentials(&arg(0));
+                let request = arg(0);
+                let credentials = self.credentials(&request);
                 let settings = self.settings();
+                let only: Vec<String> = request.get("courseIds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                 self.log("info", "Scanning courses for assignments");
-                self.submissions.scan(&self.pipeline, &credentials, &settings.blocked_courses, &settings.course_filter).await
+                let mut scan = self.submissions.scan(&self.pipeline, &credentials, &settings.blocked_courses, &settings.course_filter, &only).await?;
+                crate::marks::annotate(&self.data_dir, &mut scan["assignments"]);
+                Ok(scan)
             }
+
+            "setAssignmentNotNeeded" => {
+                let request = arg(0);
+                let field = |key: &str| text(&request, key).unwrap_or_default();
+                let value = flag(&request, "notNeeded").unwrap_or(true);
+                let mark = crate::marks::set_not_needed(&self.data_dir, &field("courseId"), &field("contentId"), &field("title"), value)?;
+                self.log("info", &format!("Assignment {} in course {} {}", field("contentId"), field("courseId"), if value { "marked as not needed" } else { "restored from not needed" }));
+                Ok(json!({ "notNeeded": mark.is_some(), "notNeededAt": mark.map(|m| m.marked_at) }))
+            }
+
+            "listNotNeededAssignments" => Ok(json!(crate::marks::not_needed(&self.data_dir))),
 
             "submitAssignment" => {
                 let request = arg(0);
@@ -335,7 +350,9 @@ impl Core {
                 let options = arg(0);
                 let credentials = self.credentials(&Value::Null);
                 let dir = text(&options, "outputDir").filter(|d| !d.trim().is_empty()).map(PathBuf::from).unwrap_or_else(|| self.downloads_dir());
-                self.pipeline.agent_sync(&credentials, &dir, flag(&options, "includeFiles").unwrap_or(false), flag(&options, "includeInstructions").unwrap_or(true)).await
+                let only: Vec<String> = options.get("courseIds").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+                let not_needed = crate::marks::not_needed(&self.data_dir).into_iter().map(|m| (m.course_id, m.assignment_id, m.marked_at)).collect();
+                self.pipeline.agent_sync(&credentials, &dir, flag(&options, "includeFiles").unwrap_or(false), flag(&options, "includeInstructions").unwrap_or(true), &only, not_needed).await
             }
 
             "setAgentSubmissions" => {

@@ -367,6 +367,7 @@ pub fn parse_content_items(html: &str, course: &Course, section: &str, folder_pa
         let lowered = text.to_lowercase();
         let is_assignment = !is_announcement && (assignment_text.is_match(&format!("{title} {lowered}")) || assignment_url.is_match(&source_url));
         let markdown = html_to_markdown(&body_html);
+        let (published_at, updated_at) = crate::submissions::posted_dates(&text.split_whitespace().collect::<Vec<_>>().join(" "));
         if markdown.is_empty() && !is_assignment {
             continue;
         }
@@ -395,6 +396,13 @@ pub fn parse_content_items(html: &str, course: &Course, section: &str, folder_pa
             available_at: None,
             due_at: due.captures(&text).map(|c| c[1].trim().to_string()),
             points: points.captures(&text).map(|c| c[1].to_string()),
+            published_at: published_at.map(crate::submissions::site_iso),
+            updated_at: updated_at.map(crate::submissions::site_iso),
+            assignment_id: node
+                .select(&selector("a[href*=\"uploadAssignment\"]"))
+                .filter_map(|a| a.value().attr("href"))
+                .find_map(|href| href.split(['?', '&']).find_map(|part| part.strip_prefix("content_id=")).map(|id| id.split('#').next().unwrap_or(id).to_string()))
+                .filter(|id| !id.is_empty()),
             attachment_ids,
             content_hash: content_hash(&markdown),
         });
@@ -530,6 +538,10 @@ mod tests {
         assert_eq!(items[1].kind, ContentItemKind::Assignment);
         assert_eq!(items[1].due_at.as_deref(), Some("Friday"));
         assert_eq!(items[1].points.as_deref(), Some("10"));
+        let linked = r#"<div id="content_listContainer"><li class="liItem"><h3><a href="/webapps/assignment/uploadAssignment?content_id=_9_1&course_id=_1_1&mode=view">Notice</a></h3><div class="details"><p>Posted on: December 3, 2026 8:00 AM</p></div></li></div>"#;
+        let item = &parse_content_items(linked, &course, "Content", &[], "https://shs.blackboardchina.cn/p", BASE).unwrap()[0];
+        assert_eq!(item.assignment_id.as_deref(), Some("_9_1"));
+        assert_eq!(item.published_at.as_deref(), Some("2026-12-03T08:00:00+08:00"));
         assert!(parse_content_items("<p>x</p>", &course, "Content", &[], "p", BASE).is_none());
     }
 }
